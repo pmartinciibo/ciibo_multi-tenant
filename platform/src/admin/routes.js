@@ -1,0 +1,220 @@
+import express from 'express';
+import multer from 'multer';
+import sharp from 'sharp';
+import { z } from 'zod';
+import { readManifest } from '../apps/registry.js';
+import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
+import { paginated, parsePagination } from '../pagination.js';
+import { isValidSlug } from '../routing/hosts.js';
+import { validate } from '../validation.js';
+import { createUserSchema, tenantUserOperations, updateUserSchema } from '../users/routes.js';
+import { INVITE_CHANNELS, sendInvitation } from '../users/invitations.js';
+import { Rights } from '../rights.js';
+
+const hostname = z.string().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, 'Enter a host name such as crewline.ciibo.com.');
+const slug = z.string().toLowerCase().refine(isValidSlug, 'Use lowercase letters, numbers and hyphens.');
+const stateCode = z.string().toUpperCase().regex(/^[A-Z]{2}$/, 'Use a two-letter US state code.');
+
+const applicationSchema = z.object({
+  Name: z.string().min(1).max(100),
+  Slug: slug,
+  DefaultUrl: hostname,
+  SecondaryUrl: hostname.nullable().optional(),
+  Status: z.enum(['Enabled', 'Disabled']).optional(),
+  FolderIdentifier: slug.refine((value) => value !== 'platform', 'The name platform is reserved.'),
+});
+const applicationUpdateSchema = applicationSchema.omit({ Slug: true, FolderIdentifier: true }).partial();
+
+const tenantFields = {
+  Name: z.string().min(1).max(150),
+  StateCode: stateCode,
+  Status: z.enum(['Enabled', 'Disabled', 'Suspended']).optional(),
+  PaymentTier: z.enum(['Free', 'Paid']).optional(),
+  MonthlyPaymentCharge: z.number().min(0).max(99999999).optional(),
+  CurrencyCode: z.string().toUpperCase().regex(/^[A-Z]{3}$/).optional(),
+};
+const tenantSchema = z.object({
+  ApplicationId: z.number().int().positive(),
+  Slug: slug,
+  ...tenantFields,
+  Owner: z.object({ email: z.string().max(255).optional().nullable(), phone: z.string().max(30).optional().nullable() }),
+  Invite: z.enum(INVITE_CHANNELS),
+});
+const tenantUpdateSchema = z.object(tenantFields).partial();
+const rootUserSchema = z.object({ email: z.string().max(255).optional().nullable(), phone: z.string().max(30).optional().nullable() });
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+
+// The admin section: root host, root users only.
+export function adminRouter({ config, services, registry }) {
+  const router = express.Router();
+  const userOps = tenantUserOperations({ config, services });
+
+  router.use((req, res, next) => {
+    if (req.ctx.scope !== 'Root') throw notFound();
+    if (!req.user) throw unauthorized();
+    if (!req.user.isRoot) throw forbidden();
+    next();
+  });
+
+  const audit = (req, action, entityName, entityId, extra = {}) =>
+    services.audit.record({ userId: req.user.id, action, entityName, entityId, ...extra });
+
+  async function loadTenant(id) {
+    const tenant = await services.tenants.get(Number(id));
+    if (!tenant) throw notFound('Tenant not found.', 'TenantNotFound');
+    const application = await services.applications.get(tenant.ApplicationId);
+    return { tenant, application };
+  }
+
+  // Applications
+  router.get('/applications', async (req, res) => res.json({ items: await services.applications.list() }));
+
+  router.post('/applications', validate(applicationSchema), async (req, res) => {
+    const application = await services.applications.register(req.valid.body);
+    await registry.refresh();
+    await audit(req, 'Create', 'Application', application.Id, { applicationId: application.Id });
+    res.status(201).json(application);
+  });
+
+  router.put('/applications/:id', validate(applicationUpdateSchema), async (req, res) => {
+    const application = await services.applications.update(Number(req.params.id), req.valid.body);
+    await registry.refresh();
+    await audit(req, 'Update', 'Application', application.Id, { applicationId: application.Id });
+    res.json(application);
+  });
+
+  router.get('/applications/:id/roles', async (req, res) => {
+    const application = await services.applications.get(Number(req.params.id));
+    if (!application) throw notFound('Application not found.', 'ApplicationNotFound');
+    const manifest = readManifest(application.FolderIdentifier);
+    const rights = [
+      { name: 'Owner', value: Rights.Owner },
+      { name: 'ManageUsers', value: Rights.ManageUsers },
+      ...(manifest?.rights || []),
+    ];
+    res.json({ items: await services.applications.listRoles(application.Id), rights });
+  });
+
+  router.put('/roles/:id', validate(z.object({ Rights: z.number().int().min(0).optional(), Status: z.enum(['Enabled', 'Disabled']).optional() })), async (req, res) => {
+    const role = await services.applications.updateRole(Number(req.params.id), { rights: req.valid.body.Rights, status: req.valid.body.Status });
+    await audit(req, 'Update', 'Role', role.Id, { applicationId: role.ApplicationId });
+    res.json(role);
+  });
+
+  // Tenants
+  router.get('/tenants', async (req, res) => {
+    const applicationId = req.query.applicationId ? Number(req.query.applicationId) : null;
+    res.json({ items: await services.tenants.list(applicationId) });
+  });
+
+  // Creating a tenant also creates its first Owner, flagged as platform-managed, and invites them.
+  router.post('/tenants', validate(tenantSchema), async (req, res) => {
+    const body = req.valid.body;
+    const application = await services.applications.get(body.ApplicationId);
+    if (!application) throw badRequest('Unknown application.', 'ApplicationNotFound');
+    const module = await registry.appModule(application);
+    const roles = await services.applications.listRoles(application.Id);
+    const ownerRole = roles.find((role) => role.Name === 'Owner');
+    if (!ownerRole) throw badRequest('The application has no Owner role.', 'OwnerRoleMissing');
+
+    const { tenant, extra: owner } = await services.tenants.create({
+      application,
+      topLevelPaths: module.topLevelPaths(),
+      values: body,
+      afterCreate: (connection, created) =>
+        services.users.createTenantUser({
+          connection,
+          application,
+          tenant: created,
+          email: body.Owner.email || null,
+          phone: body.Owner.phone || null,
+          roleIds: [ownerRole.Id],
+          invite: body.Invite,
+          isPlatformManaged: true,
+        }),
+    });
+    await sendInvitation({ config, services, application, tenant, invite: body.Invite, requestHost: req.ctx.requestHost, ...owner });
+    await audit(req, 'Create', 'Tenant', tenant.Id, { applicationId: application.Id, tenantId: tenant.Id });
+    res.status(201).json({ tenant, ownerUserId: owner.userId });
+  });
+
+  router.put('/tenants/:id', validate(tenantUpdateSchema), async (req, res) => {
+    const tenant = await services.tenants.update(Number(req.params.id), req.valid.body);
+    await audit(req, 'Update', 'Tenant', tenant.Id, { applicationId: tenant.ApplicationId, tenantId: tenant.Id });
+    res.json(tenant);
+  });
+
+  // Logos are 400x400 PNGs with a transparent background, stored under platform/logos/.
+  router.post('/tenants/:id/logo', upload.single('logo'), async (req, res) => {
+    const { tenant } = await loadTenant(req.params.id);
+    if (!req.file) throw badRequest('Choose an image file.', 'FileRequired');
+    let png;
+    try {
+      png = await sharp(req.file.buffer)
+        .rotate()
+        .resize(400, 400, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+        .png()
+        .toBuffer();
+    } catch {
+      throw badRequest('That file is not an image we can read.', 'InvalidImage');
+    }
+    const key = `platform/logos/${tenant.Id}.png`;
+    await services.storage.platform.put(key, png, 'image/png');
+    await services.tenants.setLogoKey(tenant.Id, key);
+    await audit(req, 'Update', 'TenantLogo', tenant.Id, { applicationId: tenant.ApplicationId, tenantId: tenant.Id });
+    res.json({ logoKey: key, logoUrl: await services.storage.platform.presign(key) });
+  });
+
+  // Users in any tenant
+  router.get('/tenants/:id/users', async (req, res) => {
+    const { tenant } = await loadTenant(req.params.id);
+    const page = parsePagination(req.query);
+    const { items, total } = await services.users.listTenantUsers(tenant.Id, page);
+    res.json(paginated(items, total, page));
+  });
+
+  router.post('/tenants/:id/users', validate(createUserSchema), async (req, res) => {
+    const { tenant, application } = await loadTenant(req.params.id);
+    const user = await userOps.create({ actor: req.user, application, tenant, body: req.valid.body, requestHost: req.ctx.requestHost });
+    res.status(201).json(user);
+  });
+
+  router.put('/tenants/:id/users/:userId', validate(updateUserSchema), async (req, res) => {
+    const { tenant, application } = await loadTenant(req.params.id);
+    res.json(await userOps.update({ actor: req.user, application, tenant, userId: Number(req.params.userId), body: req.valid.body }));
+  });
+
+  router.post('/tenants/:id/users/:userId/invite', validate(z.object({ invite: z.enum(['Email', 'Text']) })), async (req, res) => {
+    const { tenant, application } = await loadTenant(req.params.id);
+    await userOps.resendInvitation({ actor: req.user, application, tenant, userId: Number(req.params.userId), invite: req.valid.body.invite, requestHost: req.ctx.requestHost });
+    res.json({ invited: true });
+  });
+
+  // Root users
+  router.get('/root-users', async (req, res) => res.json({ items: await services.users.listRootUsers() }));
+
+  router.post('/root-users', validate(rootUserSchema), async (req, res) => {
+    const user = await services.users.createRootUser(req.valid.body);
+    await audit(req, 'Create', 'RootUser', user.Id);
+    res.status(201).json(user);
+  });
+
+  router.put('/root-users/:id', validate(z.object({ status: z.enum(['Active', 'Disabled']) })), async (req, res) => {
+    const id = Number(req.params.id);
+    if (id === req.user.id) throw badRequest('You cannot change your own status.', 'SelfChange');
+    await services.users.setRootUserStatus(id, req.valid.body.status);
+    await audit(req, 'Update', 'RootUser', id);
+    res.json(await services.users.getById(id));
+  });
+
+  router.delete('/root-users/:id', async (req, res) => {
+    const id = Number(req.params.id);
+    if (id === req.user.id) throw badRequest('You cannot remove yourself.', 'SelfChange');
+    await services.users.deleteRootUser(id);
+    await audit(req, 'Delete', 'RootUser', id);
+    res.status(204).end();
+  });
+
+  return router;
+}

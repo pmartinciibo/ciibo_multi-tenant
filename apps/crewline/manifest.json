@@ -1,0 +1,13 @@
+{
+  "name": "Crewline",
+  "version": "0.1.0",
+  "rights": [
+    { "name": "Foreman", "value": 4, "description": "Own entries and the last 30 days only. No cost, no map, no edits" },
+    { "name": "ViewCosts", "value": 8, "description": "Labor cost and pay-period totals" },
+    { "name": "ManageProjects", "value": 16, "description": "Projects, pay periods, locks and adjustments" }
+  ],
+  "roles": [
+    { "name": "Manager", "rights": 26 },
+    { "name": "Foreman", "rights": 4 }
+  ]
+}

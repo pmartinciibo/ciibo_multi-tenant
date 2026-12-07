@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <link rel="stylesheet" href="/static/platform.css">
+  {{styles}}
+</head>
+<body>
+  <header class="shell-header">
+    <a class="shell-brand" href="{{homeHref}}">{{logo}}<span>{{brand}}</span></a>
+    <nav class="shell-nav">{{nav}}</nav>
+  </header>
+  <main class="shell-main">
+{{body}}
+  </main>
+  <script id="ciibo-bootstrap" type="application/json">{{bootstrap}}</script>
+  <script src="/static/shell.js" defer></script>
+  {{scripts}}
+</body>
+</html>
