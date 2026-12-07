@@ -62,10 +62,10 @@ describe('host routing in Development', () => {
     expect(bootstrapOf(res.text)).toMatchObject({ scope: 'Tenant', basePath: '' });
   });
 
-  it('sends signed-out users on other paths back to sign in', async () => {
-    const res = await get('crewline.ciibo.com.localhost:3000', '/acme/entry');
+  it('sends signed-out users on other paths to sign in, with the page to return to', async () => {
+    const res = await get('crewline.ciibo.com.localhost:3000', '/acme/entry?from=2026-01-05');
     expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('/acme/');
+    expect(res.headers.location).toBe(`/acme/?returnUrl=${encodeURIComponent('/acme/entry?from=2026-01-05')}`);
   });
 
   it('answers 404 for an unknown tenant', async () => {

@@ -47,10 +47,22 @@ export function registerManageRoutes(router, { services }) {
   const record = (req, action, entityName, entityId, before, after) =>
     audit(db, { tenantId: tenantOf(req).Id, userId: req.user.id, action, entityName, entityId, before, after });
 
+  // Lists are paged, sorted and searched on the server: page, pageSize, sort, sortDir, search, plus filters.
+  const oneOf = (value, allowed) => (allowed.includes(value) ? value : null);
+
   // Projects
   router.get('/projects', canProjects, async (req, res) => {
-    const [items] = await db.query('SELECT * FROM crewline_Projects WHERE TenantId = ? ORDER BY Name', [tenantOf(req).Id]);
-    res.json({ items });
+    const status = oneOf(req.query.status, ['Pending', 'InProgress', 'Completed']);
+    res.json(await services.pagedList(req.query, {
+      select: 'p.*',
+      from: 'crewline_Projects p',
+      where: 'p.TenantId = ? AND (? IS NULL OR p.Status = ?)',
+      params: [tenantOf(req).Id, status, status],
+      sorts: { name: 'p.Name', status: 'p.Status', total: 'p.TotalAmount', paid: 'p.AmountPaid', site: 'p.SiteLatitude', createdAt: 'p.CreatedAt' },
+      defaultSort: { key: 'name', dir: 'asc' },
+      search: ['p.Name'],
+      idColumn: 'p.Id',
+    }));
   });
 
   router.post('/projects', canProjects, async (req, res) => {
@@ -99,8 +111,34 @@ export function registerManageRoutes(router, { services }) {
     if (!user || user.TenantId !== tenantOf(req).Id) throw fail.badRequest('That login does not belong to this company.', 'InvalidUser');
   }
 
+  const MEMBER_NAME = "CONCAT(m.LastName, ' ', m.FirstName)";
+
   router.get('/members', canMembers, async (req, res) => {
-    const [items] = await db.query('SELECT * FROM crewline_Members WHERE TenantId = ? ORDER BY Status DESC, LastName, FirstName', [tenantOf(req).Id]);
+    const status = req.query.status === 'Enabled' ? 1 : req.query.status === 'Disabled' ? 0 : null;
+    const role = oneOf(req.query.role, ['Foreman', 'Labor']);
+    res.json(await services.pagedList(req.query, {
+      select: 'm.*',
+      from: 'crewline_Members m',
+      where: `m.TenantId = ? AND (? IS NULL OR m.Status = ?)
+        AND (? IS NULL OR (? = 'Foreman' AND m.UserId IS NOT NULL) OR (? = 'Labor' AND m.UserId IS NULL))`,
+      params: [tenantOf(req).Id, status, status, role, role, role],
+      sorts: {
+        name: MEMBER_NAME,
+        classification: 'm.Classification',
+        payType: 'm.PayType',
+        rate: 'm.Rate',
+        login: 'm.UserId',
+        status: 'm.Status',
+      },
+      defaultSort: { key: 'name', dir: 'asc' },
+      search: ["CONCAT(m.FirstName, ' ', m.LastName)", 'm.PhoneNumber', 'm.Classification'],
+      idColumn: 'm.Id',
+    }));
+  });
+
+  // Every crew member's id and name, for pickers.
+  router.get('/members/options', requireAny(services, R.ManageUsers, R.ManageProjects), async (req, res) => {
+    const [items] = await db.query('SELECT Id, FirstName, LastName, Status FROM crewline_Members WHERE TenantId = ? ORDER BY LastName, FirstName', [tenantOf(req).Id]);
     res.json({ items });
   });
 
@@ -141,8 +179,25 @@ export function registerManageRoutes(router, { services }) {
   });
 
   // Pay periods: weekly, Monday to Sunday.
+  const ADJUSTMENT_TOTAL = '(SELECT COALESCE(SUM(ad.Amount), 0) FROM crewline_Adjustments ad WHERE ad.PayPeriodId = pp.Id)';
+
   router.get('/pay-periods', requireAny(services, R.ManageProjects, R.ViewCosts), async (req, res) => {
-    const [items] = await db.query('SELECT * FROM crewline_PayPeriods WHERE TenantId = ? ORDER BY StartDate DESC', [tenantOf(req).Id]);
+    const status = oneOf(req.query.status, ['Open', 'Locked']);
+    res.json(await services.pagedList(req.query, {
+      select: `pp.*, ${ADJUSTMENT_TOTAL} AS AdjustmentTotal`,
+      from: 'crewline_PayPeriods pp',
+      where: 'pp.TenantId = ? AND (? IS NULL OR pp.Status = ?)',
+      params: [tenantOf(req).Id, status, status],
+      sorts: { start: 'pp.StartDate', end: 'pp.EndDate', status: 'pp.Status', adjustments: ADJUSTMENT_TOTAL, lockedAt: 'pp.LockedAt' },
+      defaultSort: { key: 'start', dir: 'desc' },
+      search: ["DATE_FORMAT(pp.StartDate, '%Y-%m-%d')", "DATE_FORMAT(pp.EndDate, '%Y-%m-%d')"],
+      idColumn: 'pp.Id',
+    }));
+  });
+
+  // Every locked pay period, for the adjustment picker.
+  router.get('/pay-periods/options', requireAny(services, R.ManageProjects, R.ViewCosts), async (req, res) => {
+    const [items] = await db.query("SELECT Id, StartDate, EndDate, Status FROM crewline_PayPeriods WHERE TenantId = ? AND Status = 'Locked' ORDER BY StartDate DESC", [tenantOf(req).Id]);
     res.json({ items });
   });
 
@@ -169,12 +224,17 @@ export function registerManageRoutes(router, { services }) {
 
   // Corrections to a locked period. Amount is the authoritative cost change; Hours is kept for reporting.
   router.get('/adjustments', requireAny(services, R.ManageProjects, R.ViewCosts), async (req, res) => {
-    const [items] = await db.query(
-      `SELECT ad.*, CONCAT(m.FirstName, ' ', m.LastName) AS MemberName FROM crewline_Adjustments ad JOIN crewline_Members m ON m.Id = ad.MemberId
-       WHERE ad.TenantId = ? AND (? IS NULL OR ad.PayPeriodId = ?) ORDER BY ad.Id DESC`,
-      [tenantOf(req).Id, req.query.payPeriodId || null, req.query.payPeriodId || null],
-    );
-    res.json({ items });
+    const payPeriodId = Number.parseInt(req.query.payPeriodId, 10) || null;
+    res.json(await services.pagedList(req.query, {
+      select: "ad.*, CONCAT(m.FirstName, ' ', m.LastName) AS MemberName, pp.StartDate, pp.EndDate",
+      from: 'crewline_Adjustments ad JOIN crewline_Members m ON m.Id = ad.MemberId JOIN crewline_PayPeriods pp ON pp.Id = ad.PayPeriodId',
+      where: 'ad.TenantId = ? AND (? IS NULL OR ad.PayPeriodId = ?)',
+      params: [tenantOf(req).Id, payPeriodId, payPeriodId],
+      sorts: { period: 'pp.StartDate', member: MEMBER_NAME, hours: 'ad.Hours', amount: 'ad.Amount', reason: 'ad.Reason', createdAt: 'ad.CreatedAt' },
+      defaultSort: { key: 'createdAt', dir: 'desc' },
+      search: ["CONCAT(m.FirstName, ' ', m.LastName)", 'ad.Reason'],
+      idColumn: 'ad.Id',
+    }));
   });
 
   router.post('/adjustments', canProjects, async (req, res) => {

@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR } from '../config.js';
 import { escapeHtml, scriptJson } from '../security.js';
-import { hasRight, Rights } from '../rights.js';
 
 const TEMPLATE_FILE = path.join(ROOT_DIR, 'platform', 'templates', 'platform.html');
 let cachedTemplate = null;
@@ -13,21 +12,23 @@ function template() {
 }
 
 // Wraps a page (already wrapped in its application template, for application pages) in the platform template.
-export function renderShell({ ctx, user, title, body, bootstrap = {}, scripts = [], styles = [], logoUrl = null }) {
+// The header bar shows the page title. The dashboard (isHome) shows the user and Logout on the right;
+// every other page shows "← Back to Dashboard". There is no persistent navigation.
+export function renderShell({ ctx, user, title, body, isHome = false, bootstrap = {}, scripts = [], styles = [], logoUrl = null }) {
   const brand = ctx.tenant ? ctx.tenant.Name : ctx.application ? ctx.application.Name : 'Ciibo';
   const home = `${ctx.basePath}/`;
-  const nav = [];
-  if (user) {
-    if (!user.isRoot && hasRight(user, Rights.ManageUsers)) nav.push(`<a href="${ctx.basePath}/users">Users</a>`);
-    nav.push(`<span class="shell-user">${escapeHtml(user.email || user.phone || '')}</span>`);
-    nav.push('<button type="button" class="shell-logout" data-logout>Sign out</button>');
+  const actions = [];
+  if (user && isHome) {
+    actions.push(`<span class="header-user">${escapeHtml(user.email || user.phone || '')}</span>`);
+    actions.push('<button type="button" class="header-button" data-logout>Logout</button>');
+  } else if (user) {
+    actions.push(`<a class="back-button" href="${escapeHtml(home)}">← Back to Dashboard</a>`);
   }
   const values = {
-    title: escapeHtml(title ? `${title} · ${brand}` : brand),
-    brand: escapeHtml(brand),
-    homeHref: escapeHtml(home),
-    logo: logoUrl ? `<img class="shell-logo" src="${escapeHtml(logoUrl)}" alt="">` : '',
-    nav: nav.join(''),
+    title: escapeHtml(title && title !== brand ? `${title} · ${brand}` : brand),
+    heading: escapeHtml(title || brand),
+    logo: logoUrl ? `<img class="header-logo" src="${escapeHtml(logoUrl)}" alt="">` : '',
+    actions: actions.join(''),
     body,
     bootstrap: scriptJson({ basePath: ctx.basePath, scope: ctx.scope, ...bootstrap }),
     scripts: scripts.map((src) => `<script type="module" src="${escapeHtml(src)}"></script>`).join('\n  '),
@@ -37,5 +38,5 @@ export function renderShell({ ctx, user, title, body, bootstrap = {}, scripts = 
 }
 
 export function messagePage(heading, message) {
-  return `<section class="shell-message"><h1>${escapeHtml(heading)}</h1><p>${escapeHtml(message)}</p></section>`;
+  return `<section class="panel shell-message"><h2>${escapeHtml(heading)}</h2><p>${escapeHtml(message)}</p></section>`;
 }

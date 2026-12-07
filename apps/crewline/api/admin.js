@@ -68,18 +68,31 @@ export function registerAdminRoutes(router, { services }) {
     res.json({ projects, crew, openStart });
   });
 
+  // Paged, sorted and searched on the server: page, pageSize, sort, sortDir, search, from, to, type, site.
   router.get('/admin/activities', guard, async (req, res) => {
     const tenant = req.appCtx.tenant;
     const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || '') ? req.query.from : '1970-01-01';
     const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || '') ? req.query.to : '9999-12-31';
-    const [items] = await db.query(
-      `SELECT a.Id, a.ActivityType, a.ActivityWhen, a.LocalDate, a.StartActivityId, a.OutsideSite, a.Notes, a.ForemanMemberId, a.ProjectId,
-         p.Name AS ProjectName, CONCAT(m.FirstName, ' ', m.LastName) AS ForemanName, a.PhotoKey IS NOT NULL AS HasPhoto
-       FROM crewline_Activities a JOIN crewline_Projects p ON p.Id = a.ProjectId JOIN crewline_Members m ON m.Id = a.ForemanMemberId
-       WHERE a.TenantId = ? AND a.LocalDate BETWEEN ? AND ? ORDER BY a.ActivityWhen DESC, a.Id DESC LIMIT 500`,
-      [tenant.Id, from, to],
-    );
-    res.json({ items });
+    const type = ['StartOfDay', 'EndOfDay'].includes(req.query.type) ? req.query.type : null;
+    const site = req.query.site === 'Outside' ? 1 : req.query.site === 'Inside' ? 0 : null;
+    res.json(await services.pagedList(req.query, {
+      select: `a.Id, a.ActivityType, a.ActivityWhen, a.LocalDate, a.StartActivityId, a.OutsideSite, a.Notes, a.ForemanMemberId, a.ProjectId,
+        p.Name AS ProjectName, CONCAT(m.FirstName, ' ', m.LastName) AS ForemanName, a.PhotoKey IS NOT NULL AS HasPhoto`,
+      from: 'crewline_Activities a JOIN crewline_Projects p ON p.Id = a.ProjectId JOIN crewline_Members m ON m.Id = a.ForemanMemberId',
+      where: 'a.TenantId = ? AND a.LocalDate BETWEEN ? AND ? AND (? IS NULL OR a.ActivityType = ?) AND (? IS NULL OR a.OutsideSite = ?)',
+      params: [tenant.Id, from, to, type, type, site, site],
+      sorts: {
+        when: 'a.ActivityWhen',
+        type: 'a.ActivityType',
+        foreman: "CONCAT(m.LastName, ' ', m.FirstName)",
+        project: 'p.Name',
+        site: 'a.OutsideSite',
+        notes: 'a.Notes',
+      },
+      defaultSort: { key: 'when', dir: 'desc' },
+      search: ["CONCAT(m.FirstName, ' ', m.LastName)", 'p.Name', 'a.Notes'],
+      idColumn: 'a.Id',
+    }));
   });
 
   // Adds a missed entry at a chosen time, for example the EndOfDay that clears a foreman's CallOwner.

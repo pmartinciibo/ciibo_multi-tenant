@@ -2,17 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{{title}}</title>
   <link rel="stylesheet" href="/static/platform.css">
   {{styles}}
 </head>
 <body>
-  <header class="shell-header">
-    <a class="shell-brand" href="{{homeHref}}">{{logo}}<span>{{brand}}</span></a>
-    <nav class="shell-nav">{{nav}}</nav>
+  <header class="header">
+    <div class="header-content">
+      <div class="header-title">{{logo}}<h1 id="page-title">{{heading}}</h1></div>
+      <div class="header-actions">{{actions}}</div>
+    </div>
   </header>
-  <main class="shell-main">
+  <main class="container">
 {{body}}
   </main>
   <script id="ciibo-bootstrap" type="application/json">{{bootstrap}}</script>

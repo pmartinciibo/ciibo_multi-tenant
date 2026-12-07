@@ -40,6 +40,7 @@ CREATE TABLE platform_Tenants (
   UpdatedAt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (Id),
   UNIQUE KEY UQ_Tenants_Application_Slug (ApplicationId, Slug),
+  UNIQUE KEY UQ_Tenants_Application_Name (ApplicationId, Name),
   UNIQUE KEY UQ_Tenants_Id_Application (Id, ApplicationId),
   CONSTRAINT FK_Tenants_Application FOREIGN KEY (ApplicationId) REFERENCES platform_Applications (Id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

@@ -43,22 +43,10 @@ export default class App {
     return { title: page.title, mount: page.mount, props: {} };
   }
 
-  // The application template, placed inside the platform template.
+  // The application template, placed inside the platform template. Navigation is the dashboard hub:
+  // every other page has the header's "Back to Dashboard", so there is no nav strip here.
   template(ctx, content) {
-    const can = (bit) => this.services.hasRight(ctx.user, bit);
-    const links = [['/', 'Dashboard', true]];
-    links.push(['/entry', 'Clock in/out', can(R.Foreman)]);
-    links.push(['/activities', 'Entries', can(R.ManageUsers)]);
-    links.push(['/crew', 'Crew', can(R.ManageUsers)]);
-    links.push(['/projects', 'Projects', can(R.ManageProjects)]);
-    links.push(['/pay-periods', 'Pay periods', can(R.ManageProjects)]);
-    links.push(['/reports', 'Labor cost', can(R.ViewCosts)]);
-    links.push(['/map', 'Locations', can(R.ManageUsers)]);
-    const nav = links
-      .filter(([, , show]) => show)
-      .map(([path, label]) => `<a href="${escapeHtml(ctx.basePath + path)}"${ctx.path === path ? ' class="active"' : ''}>${escapeHtml(label)}</a>`)
-      .join('');
-    return `<div class="crewline"><nav class="crewline-nav">${nav}</nav>${content}</div>`;
+    return `<div class="crewline" data-page-path="${escapeHtml(ctx.path)}">${content}</div>`;
   }
 
   scripts() {

@@ -10,7 +10,8 @@ const SETUP_SQL = path.join(ROOT_DIR, 'db', 'setup.sql');
 // `recreate` drops and recreates the database first; only the test suite uses it.
 export async function setupDatabase({ db, rootAdminEmail, recreate = false }) {
   if (!/^[A-Za-z0-9_]+$/.test(db.database)) throw new Error(`Invalid database name: ${db.database}`);
-  const connection = await mysql.createConnection({ host: db.host, port: db.port, user: db.user, password: db.password, multipleStatements: true });
+  const { database, ...connectionOptions } = db;
+  const connection = await mysql.createConnection({ ...connectionOptions, multipleStatements: true });
   try {
     if (recreate) await connection.query(`DROP DATABASE IF EXISTS \`${db.database}\``);
     await connection.query(`CREATE DATABASE IF NOT EXISTS \`${db.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);

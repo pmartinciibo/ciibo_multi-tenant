@@ -1,7 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
 import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
-import { paginated, parsePagination } from '../pagination.js';
 import { hasRight, Rights } from '../rights.js';
 import { validate } from '../validation.js';
 import { INVITE_CHANNELS, sendInvitation } from './invitations.js';
@@ -16,6 +15,8 @@ export const createUserSchema = z.object({
 export const updateUserSchema = z.object({
   roleIds: z.array(z.number().int().positive()).optional(),
   status: z.enum(['Active', 'Disabled']).optional(),
+  email: z.string().max(255).nullable().optional(),
+  phone: z.string().max(30).nullable().optional(),
 });
 
 // Shared by the admin section (any tenant) and the tenant's own user page (that tenant only).
@@ -52,9 +53,17 @@ export function tenantUserOperations({ config, services }) {
     if (!actor.isRoot && target.IsPlatformManaged) throw forbidden('This user is managed by the platform.', 'PlatformManagedUser');
     if (!actor.isRoot && target.Id === actor.id && body.status === 'Disabled') throw badRequest('You cannot disable yourself.', 'SelfDisable');
     if (body.roleIds) await assertCanGrant(actor, application.Id, body.roleIds);
-    await services.users.updateTenantUser({ application, tenantId: tenant.Id, userId, roleIds: body.roleIds, status: body.status });
+    await services.users.updateTenantUser({ application, tenantId: tenant.Id, userId, roleIds: body.roleIds, status: body.status, email: body.email, phone: body.phone });
     await services.audit.record({ userId: actor.id, applicationId: application.Id, tenantId: tenant.Id, action: 'Update', entityName: 'User', entityId: userId });
-    return services.users.getById(userId);
+    return get({ tenant, userId });
+  }
+
+  // One tenant user with their roles.
+  async function get({ tenant, userId }) {
+    const user = await services.users.getById(userId);
+    if (!user || user.TenantId !== tenant.Id) throw notFound('User not found.', 'UserNotFound');
+    const roles = await services.users.rolesFor(userId, tenant.Id);
+    return { ...user, Roles: roles.map((role) => ({ Id: role.Id, Name: role.Name })) };
   }
 
   async function resendInvitation({ actor, application, tenant, userId, invite, requestHost }) {
@@ -68,7 +77,7 @@ export function tenantUserOperations({ config, services }) {
     await services.audit.record({ userId: actor.id, applicationId: application.Id, tenantId: tenant.Id, action: 'Invite', entityName: 'User', entityId: userId });
   }
 
-  return { create, update, resendInvitation };
+  return { create, update, get, resendInvitation };
 }
 
 // /api/v1/platform/users: a tenant user with ManageUsers manages users of that tenant only.
@@ -83,11 +92,8 @@ export function usersRouter({ config, services }) {
     next();
   });
 
-  router.get('/', async (req, res) => {
-    const page = parsePagination(req.query);
-    const { items, total } = await services.users.listTenantUsers(req.ctx.tenant.Id, page);
-    res.json(paginated(items, total, page));
-  });
+  // Paged, sorted and searched on the server: page, pageSize, sort, sortDir, search, status.
+  router.get('/', async (req, res) => res.json(await services.users.listTenantUsers(req.ctx.tenant.Id, req.query)));
 
   router.get('/roles', async (req, res) => {
     const roles = await services.applications.listRoles(req.ctx.application.Id);

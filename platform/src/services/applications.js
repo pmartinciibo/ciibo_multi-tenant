@@ -2,6 +2,7 @@ import { withTransaction, isDuplicateKey } from '../db.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { readManifest } from '../apps/registry.js';
 import { PLATFORM_ROLES } from '../rights.js';
+import { pagedList } from '../listing.js';
 
 const EDITABLE = ['Name', 'DefaultUrl', 'SecondaryUrl', 'Status'];
 
@@ -14,9 +15,35 @@ export function rolesToSeed(manifest) {
   return [...seeded.entries()].map(([name, rights]) => ({ name, rights }));
 }
 
+const TENANT_COUNT = '(SELECT COUNT(*) FROM platform_Tenants t WHERE t.ApplicationId = a.Id)';
+
 export function createApplicationService({ db }) {
-  async function list() {
-    const [rows] = await db.query('SELECT * FROM platform_Applications ORDER BY Name');
+  // One page of applications, each with its tenant count. query: page, pageSize, sort, sortDir, search, status.
+  async function list(query = {}) {
+    const status = ['Enabled', 'Disabled'].includes(query.status) ? query.status : null;
+    return pagedList(db, query, {
+      select: `a.*, ${TENANT_COUNT} AS TenantCount`,
+      from: 'platform_Applications a',
+      where: '? IS NULL OR a.Status = ?',
+      params: [status, status],
+      sorts: {
+        name: 'a.Name',
+        slug: 'a.Slug',
+        defaultUrl: 'a.DefaultUrl',
+        secondaryUrl: 'a.SecondaryUrl',
+        folder: 'a.FolderIdentifier',
+        tenants: TENANT_COUNT,
+        status: 'a.Status',
+      },
+      defaultSort: { key: 'name', dir: 'asc' },
+      search: ['a.Name', 'a.Slug', 'a.DefaultUrl', 'a.SecondaryUrl'],
+      idColumn: 'a.Id',
+    });
+  }
+
+  // Every application's id and name, for pickers and filters.
+  async function options() {
+    const [rows] = await db.query('SELECT Id, Name, Status FROM platform_Applications ORDER BY Name');
     return rows;
   }
 
@@ -93,5 +120,5 @@ export function createApplicationService({ db }) {
     return updated[0];
   }
 
-  return { list, get, register, update, listRoles, updateRole };
+  return { list, options, get, register, update, listRoles, updateRole };
 }

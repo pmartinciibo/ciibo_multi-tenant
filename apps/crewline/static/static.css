@@ -1,8 +1,8 @@
-.crewline-nav { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }
-.crewline-nav a { padding: 0.35rem 0.75rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; text-decoration: none; color: var(--text); font-size: 0.9rem; }
-.crewline-nav a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-.crew-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0.4rem; }
-.crew-list label { flex-direction: row; display: flex; align-items: center; gap: 0.4rem; padding: 0.5rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); }
-.photo-preview { max-width: 240px; border-radius: 6px; }
-.flag { color: var(--danger); font-weight: 600; }
-.stat { font-size: 1.6rem; font-weight: 700; }
+/* Crewline-only styles. Everything else comes from the platform's dark admin theme (platform.css). */
+
+/* The foreman's crew picker on the phone entry screen. */
+.crew-pick { display: grid; gap: 8px; }
+.crew-pick label { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 12px; background: var(--bg-raised); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); color: var(--text); cursor: pointer; }
+.crew-pick label span { flex: 1; }
+.crew-pick input[type=checkbox] { width: 22px; height: 22px; }
+.crew-pick input[type=time] { width: auto; }

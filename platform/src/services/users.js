@@ -3,6 +3,7 @@ import { conflict, badRequest, notFound } from '../errors.js';
 import { normalizeEmail, normalizePhone } from '../contact.js';
 import { combineRights } from '../rights.js';
 import { randomToken, sha256 } from '../security.js';
+import { pagedList } from '../listing.js';
 
 const USER_COLUMNS =
   'Id, Scope, ApplicationId, TenantId, EmailAddress, PhoneNumber, Status, IsPlatformManaged, FailedLoginCount, LockedUntil, CreatedAt, UpdatedAt';
@@ -160,36 +161,73 @@ export function createUserService({ db, clock, config }) {
     }
   }
 
-  async function listTenantUsers(tenantId, { offset, pageSize }) {
-    const [[{ total }]] = await db.query('SELECT COUNT(*) AS total FROM platform_Users WHERE TenantId = ?', [tenantId]);
-    const [rows] = await db.query(
-      `SELECT ${USER_COLUMNS} FROM platform_Users WHERE TenantId = ? ORDER BY Id LIMIT ? OFFSET ?`,
-      [tenantId, pageSize, offset],
-    );
-    const [roleRows] = rows.length
+  const USER_SORTS = { email: 'u.EmailAddress', phone: 'u.PhoneNumber', status: 'u.Status', createdAt: 'u.CreatedAt' };
+  const USER_SEARCH = ['u.EmailAddress', 'u.PhoneNumber'];
+  const QUALIFIED_USER_COLUMNS = USER_COLUMNS.split(', ').map((column) => `u.${column}`).join(', ');
+  const ROLE_NAMES = `(SELECT GROUP_CONCAT(r.Name ORDER BY r.Name SEPARATOR ', ') FROM platform_ApplicationRoles ar
+    JOIN platform_Roles r ON r.Id = ar.RoleId WHERE ar.UserId = u.Id)`;
+
+  // One page of a tenant's users, each with its roles. query: page, pageSize, sort, sortDir, search, status.
+  async function listTenantUsers(tenantId, query = {}) {
+    const status = ['Active', 'Invited', 'Disabled'].includes(query.status) ? query.status : null;
+    const result = await pagedList(db, query, {
+      select: `${QUALIFIED_USER_COLUMNS}, ${ROLE_NAMES} AS RoleNames`,
+      from: 'platform_Users u',
+      where: 'u.TenantId = ? AND (? IS NULL OR u.Status = ?)',
+      params: [tenantId, status, status],
+      sorts: { ...USER_SORTS, roles: ROLE_NAMES },
+      defaultSort: { key: 'email', dir: 'asc' },
+      search: USER_SEARCH,
+      idColumn: 'u.Id',
+    });
+    const ids = result.items.map((row) => row.Id);
+    const [roleRows] = ids.length
       ? await db.query(
           `SELECT ar.UserId, r.Id, r.Name FROM platform_ApplicationRoles ar JOIN platform_Roles r ON r.Id = ar.RoleId
-           WHERE ar.UserId IN (?)`,
-          [rows.map((r) => r.Id)],
+           WHERE ar.UserId IN (?) ORDER BY r.Name`,
+          [ids],
         )
       : [[]];
-    const items = rows.map((row) => ({
+    result.items = result.items.map((row) => ({
       ...row,
       Roles: roleRows.filter((r) => r.UserId === row.Id).map((r) => ({ Id: r.Id, Name: r.Name })),
     }));
-    return { items, total };
+    return result;
   }
 
-  async function listRootUsers() {
-    const [rows] = await db.query(`SELECT ${USER_COLUMNS} FROM platform_Users WHERE Scope = 'Root' ORDER BY Id`);
-    return rows;
+  // One page of root users. query: page, pageSize, sort, sortDir, search, status.
+  async function listRootUsers(query = {}) {
+    const status = ['Active', 'Disabled'].includes(query.status) ? query.status : null;
+    return pagedList(db, query, {
+      select: QUALIFIED_USER_COLUMNS,
+      from: 'platform_Users u',
+      where: "u.Scope = 'Root' AND (? IS NULL OR u.Status = ?)",
+      params: [status, status],
+      sorts: USER_SORTS,
+      defaultSort: { key: 'email', dir: 'asc' },
+      search: USER_SEARCH,
+      idColumn: 'u.Id',
+    });
   }
 
-  async function updateTenantUser({ application, tenantId, userId, roleIds, status }) {
+  // email and phone: undefined leaves the value alone, null or '' clears it. One of the two must remain.
+  async function updateTenantUser({ application, tenantId, userId, roleIds, status, email, phone }) {
     return withTransaction(db, async (conn) => {
       const [rows] = await conn.query('SELECT * FROM platform_Users WHERE Id = ? AND TenantId = ? FOR UPDATE', [userId, tenantId]);
       const user = rows[0];
       if (!user) throw notFound('User not found.', 'UserNotFound');
+      if (email !== undefined || phone !== undefined) {
+        const contact = normalizeContact({
+          email: email === undefined ? user.EmailAddress : email,
+          phone: phone === undefined ? user.PhoneNumber : phone,
+        });
+        try {
+          await conn.query('UPDATE platform_Users SET EmailAddress = ?, PhoneNumber = ? WHERE Id = ?', [contact.emailAddress, contact.phoneNumber, userId]);
+        } catch (error) {
+          if (isDuplicateKey(error)) throw conflict('A user with this email address or phone number already exists in this application.', 'UserExists');
+          throw error;
+        }
+      }
       if (status) {
         await conn.query('UPDATE platform_Users SET Status = ? WHERE Id = ?', [status, userId]);
         if (status === 'Disabled') await conn.query('DELETE FROM platform_Sessions WHERE UserId = ?', [userId]);
@@ -210,10 +248,29 @@ export function createUserService({ db, clock, config }) {
     });
   }
 
-  async function setRootUserStatus(userId, status) {
-    const [result] = await db.query("UPDATE platform_Users SET Status = ? WHERE Id = ? AND Scope = 'Root'", [status, userId]);
-    if (!result.affectedRows) throw notFound('Root user not found.', 'UserNotFound');
-    if (status === 'Disabled') await db.query('DELETE FROM platform_Sessions WHERE UserId = ?', [userId]);
+  // email and phone: undefined leaves the value alone, null or '' clears it. One of the two must remain.
+  async function updateRootUser({ userId, status, email, phone }) {
+    return withTransaction(db, async (conn) => {
+      const [rows] = await conn.query("SELECT * FROM platform_Users WHERE Id = ? AND Scope = 'Root' FOR UPDATE", [userId]);
+      const user = rows[0];
+      if (!user) throw notFound('Root user not found.', 'UserNotFound');
+      if (email !== undefined || phone !== undefined) {
+        const contact = normalizeContact({
+          email: email === undefined ? user.EmailAddress : email,
+          phone: phone === undefined ? user.PhoneNumber : phone,
+        });
+        try {
+          await conn.query('UPDATE platform_Users SET EmailAddress = ?, PhoneNumber = ? WHERE Id = ?', [contact.emailAddress, contact.phoneNumber, userId]);
+        } catch (error) {
+          if (isDuplicateKey(error)) throw conflict('A root user with this email address or phone number already exists.', 'UserExists');
+          throw error;
+        }
+      }
+      if (status) {
+        await conn.query('UPDATE platform_Users SET Status = ? WHERE Id = ?', [status, userId]);
+        if (status === 'Disabled') await conn.query('DELETE FROM platform_Sessions WHERE UserId = ?', [userId]);
+      }
+    });
   }
 
   async function deleteRootUser(userId) {
@@ -265,7 +322,7 @@ export function createUserService({ db, clock, config }) {
     listTenantUsers,
     listRootUsers,
     updateTenantUser,
-    setRootUserStatus,
+    updateRootUser,
     deleteRootUser,
     consumeInvitation,
     reissueInvitation,

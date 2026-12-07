@@ -1,6 +1,7 @@
 import { createPool } from '../db.js';
 import { readDbConfig as readEnvDbConfig } from '../config.js';
 import { hasRight } from '../rights.js';
+import { pagedList } from '../listing.js';
 import { createApplicationService } from './applications.js';
 import { createAuditService } from './audit.js';
 import { createCodeService } from './codes.js';
@@ -56,6 +57,8 @@ export function createAppServicesFactory({ config, services, logger, appPools = 
         },
       },
       roles: { list: () => services.applications.listRoles(application.Id) },
+      // Paged, sorted, searchable lists on the application's own database. See platform/src/listing.js.
+      pagedList: (query, spec) => pagedList(appPools.get(application.Slug), query, spec),
       hasRight,
     };
   };

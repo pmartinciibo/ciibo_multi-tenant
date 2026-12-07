@@ -1,8 +1,17 @@
 import { withTransaction, isDuplicateKey } from '../db.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { isValidTenantSlug } from '../routing/hosts.js';
+import { pagedList } from '../listing.js';
 
 const EDITABLE = ['Name', 'StateCode', 'Status', 'PaymentTier', 'MonthlyPaymentCharge', 'CurrencyCode'];
+
+// Tenants belong to one application. Name and slug are each unique within that application only.
+function duplicateTenantError(error) {
+  if (/UQ_Tenants_Application_Name/.test(error.sqlMessage || error.message || '')) {
+    return conflict('Another tenant in this application already has that name.', 'NameTaken');
+  }
+  return conflict('That slug is already used in this application.', 'SlugTaken');
+}
 
 export function createTenantService({ db }) {
   async function get(id) {
@@ -10,11 +19,31 @@ export function createTenantService({ db }) {
     return rows[0] || null;
   }
 
-  async function list(applicationId) {
-    const [rows] = applicationId
-      ? await db.query('SELECT * FROM platform_Tenants WHERE ApplicationId = ? ORDER BY Name', [applicationId])
-      : await db.query('SELECT * FROM platform_Tenants ORDER BY ApplicationId, Name');
-    return rows;
+  // One page of tenants with their application's name.
+  // query: page, pageSize, sort, sortDir, search, applicationId, status, tier.
+  async function list(query = {}) {
+    const applicationId = Number.parseInt(query.applicationId, 10) || null;
+    const status = ['Enabled', 'Disabled', 'Suspended'].includes(query.status) ? query.status : null;
+    const tier = ['Free', 'Paid'].includes(query.tier) ? query.tier : null;
+    return pagedList(db, query, {
+      select: 't.*, a.Name AS ApplicationName',
+      from: 'platform_Tenants t JOIN platform_Applications a ON a.Id = t.ApplicationId',
+      where: '(? IS NULL OR t.ApplicationId = ?) AND (? IS NULL OR t.Status = ?) AND (? IS NULL OR t.PaymentTier = ?)',
+      params: [applicationId, applicationId, status, status, tier, tier],
+      sorts: {
+        name: 't.Name',
+        slug: 't.Slug',
+        application: 'a.Name',
+        state: 't.StateCode',
+        tier: 't.PaymentTier',
+        charge: 't.MonthlyPaymentCharge',
+        status: 't.Status',
+        createdAt: 't.CreatedAt',
+      },
+      defaultSort: { key: 'name', dir: 'asc' },
+      search: ['t.Name', 't.Slug'],
+      idColumn: 't.Id',
+    });
   }
 
   // Creates the tenant and runs `afterCreate` (the first Owner's invitation) in the same transaction.
@@ -40,7 +69,7 @@ export function createTenantService({ db }) {
           ],
         );
       } catch (error) {
-        if (isDuplicateKey(error)) throw conflict('That slug is already used in this application.', 'SlugTaken');
+        if (isDuplicateKey(error)) throw duplicateTenantError(error);
         throw error;
       }
       const [rows] = await conn.query('SELECT * FROM platform_Tenants WHERE Id = ?', [result.insertId]);
@@ -52,10 +81,16 @@ export function createTenantService({ db }) {
   async function update(id, values) {
     const sets = EDITABLE.filter((key) => values[key] !== undefined);
     if (!sets.length) return get(id);
-    const [result] = await db.query(
-      `UPDATE platform_Tenants SET ${sets.map((key) => `${key} = ?`).join(', ')} WHERE Id = ?`,
-      [...sets.map((key) => values[key]), id],
-    );
+    let result;
+    try {
+      [result] = await db.query(
+        `UPDATE platform_Tenants SET ${sets.map((key) => `${key} = ?`).join(', ')} WHERE Id = ?`,
+        [...sets.map((key) => values[key]), id],
+      );
+    } catch (error) {
+      if (isDuplicateKey(error)) throw duplicateTenantError(error);
+      throw error;
+    }
     if (!result.affectedRows) throw notFound('Tenant not found.', 'TenantNotFound');
     return get(id);
   }

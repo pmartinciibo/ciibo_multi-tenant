@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { api, errorText } from './api.js';
+import { api, boot } from './api.js';
+import { Field } from './ui/fields.jsx';
+import { ErrorMessage } from './ui/feedback.jsx';
+
+// Where to go after signing in: the page that sent us here, when it is a path on this site.
+function destination() {
+  const returnUrl = new URLSearchParams(window.location.search).get('returnUrl') || '';
+  const base = boot.basePath || '';
+  const local = returnUrl.startsWith('/') && !returnUrl.startsWith('//') && !returnUrl.startsWith('/\\');
+  return local && returnUrl.startsWith(`${base}/`) ? returnUrl : `${base}/`;
+}
 
 // Code login: email address or phone number, then the six-digit code.
 export function Login() {
@@ -25,7 +35,7 @@ export function Login() {
     event.preventDefault();
     run(async () => {
       const result = await api('/api/v1/platform/auth/start', { method: 'POST', body: { identifier } });
-      if (result.signedIn) window.location.reload();
+      if (result.signedIn) window.location.href = destination();
       else setStep('code');
     });
   };
@@ -34,33 +44,31 @@ export function Login() {
     event.preventDefault();
     run(async () => {
       await api('/api/v1/platform/auth/verify', { method: 'POST', body: { identifier, code } });
-      window.location.reload();
+      window.location.href = destination();
     });
   };
 
   return (
-    <div className="card login">
-      <h1>Sign in</h1>
+    <section className="panel login">
+      <h2 className="panel-title">Sign in</h2>
+      <ErrorMessage error={error} />
       {step === 'identifier' ? (
-        <form className="stack" onSubmit={start}>
-          <label>
-            Email address or mobile number
-            <input autoFocus value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" required />
-          </label>
-          <button disabled={busy}>Send code</button>
+        <form className="form-stack" onSubmit={start}>
+          <Field label="Email address or mobile number">
+            <input type="text" autoFocus value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" required />
+          </Field>
+          <button className="btn btn-primary btn-block" disabled={busy}>{busy ? 'Sending…' : 'Send code'}</button>
         </form>
       ) : (
-        <form className="stack" onSubmit={verify}>
+        <form className="form-stack" onSubmit={verify}>
           <p className="muted">If an account matches {identifier}, we sent it a six-digit code.</p>
-          <label>
-            Code
-            <input autoFocus inputMode="numeric" pattern="\d{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
-          </label>
-          <button disabled={busy}>Sign in</button>
-          <button type="button" className="secondary" onClick={() => setStep('identifier')}>Use a different address</button>
+          <Field label="Code">
+            <input type="text" autoFocus inputMode="numeric" pattern="\d{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" required />
+          </Field>
+          <button className="btn btn-primary btn-block" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+          <button type="button" className="btn btn-secondary btn-block" disabled={busy} onClick={() => setStep('identifier')}>Use a different address</button>
         </form>
       )}
-      {error && <p className="error">{errorText(error)}</p>}
-    </div>
+    </section>
   );
 }

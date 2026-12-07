@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,14 +12,28 @@ function resolvePath(value, fallback) {
   return path.isAbsolute(chosen) ? chosen : path.resolve(ROOT_DIR, chosen);
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
 export function readDbConfig(env, prefix = '') {
-  return {
-    host: env[`${prefix}DB_HOST`] || env.DB_HOST || 'localhost',
-    port: Number(env[`${prefix}DB_PORT`] || env.DB_PORT || 3306),
-    user: env[`${prefix}DB_USER`] || env.DB_USER || 'root',
+  const read = (key) => env[`${prefix}${key}`] || env[key] || '';
+  const host = read('DB_HOST') || 'localhost';
+  const config = {
+    host,
+    port: Number(read('DB_PORT') || 3306),
+    user: read('DB_USER') || 'root',
     password: env[`${prefix}DB_PASSWORD`] ?? env.DB_PASSWORD ?? '',
-    database: env[`${prefix}DB_NAME`] || env.DB_NAME || 'ciibo',
+    database: read('DB_NAME') || 'ciibo',
   };
+
+  // MySQL's caching_sha2_password sends the password encrypted with the server's RSA key when the
+  // connection has no TLS. Fetching that key unverified is safe only on loopback, where no network
+  // sits between us and the server. Remote hosts use TLS (DB_SSL / DB_SSL_CA) or a pinned key.
+  const sslCa = read('DB_SSL_CA');
+  if (sslCa || read('DB_SSL') === 'true') config.ssl = sslCa ? { ca: fs.readFileSync(resolvePath(sslCa), 'utf8') } : {};
+  const publicKey = read('DB_SERVER_PUBLIC_KEY');
+  if (publicKey) config.serverPublicKey = fs.readFileSync(resolvePath(publicKey), 'utf8');
+  if (!config.ssl && !config.serverPublicKey && LOOPBACK_HOSTS.has(host.toLowerCase())) config.allowPublicKeyRetrieval = true;
+  return config;
 }
 
 export function loadConfig(env = process.env) {

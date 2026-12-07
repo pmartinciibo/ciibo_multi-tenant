@@ -6,6 +6,22 @@ import { messagePage, renderShell } from './render.js';
 const PLATFORM_BUNDLE = ['/static/build/main.js'];
 const PLATFORM_STYLES = [];
 
+// The root admin's pages: a dashboard hub and one page per list or record. The bundle routes by path;
+// detail pages replace the generic title with the record's name once it loads.
+const ADMIN_PAGES = [
+  [/^\/$/, 'Administration'],
+  [/^\/settings$/, 'Settings'],
+  [/^\/root-users$/, 'Root users'],
+  [/^\/applications$/, 'Applications'],
+  [/^\/applications\/\d+$/, 'Application'],
+  [/^\/applications\/\d+\/roles$/, 'Roles'],
+  [/^\/tenants$/, 'Tenants'],
+  [/^\/tenants\/\d+$/, 'Tenant'],
+  [/^\/tenants\/\d+\/users$/, 'Users'],
+  [/^\/tenants\/\d+\/users\/\d+$/, 'User'],
+];
+const adminTitle = (path) => ADMIN_PAGES.find(([pattern]) => pattern.test(path))?.[1] || null;
+
 async function tenantLogoUrl(services, tenant) {
   if (!tenant?.LogoKey) return null;
   try {
@@ -68,14 +84,23 @@ export function pageHandler({ config, services, registry }) {
       });
     }
 
+    // Signed out: every page sends you to sign in, then back to where you were going.
     if (!req.user) {
-      if (req.path !== '/') return res.redirect(302, `${ctx.basePath}/`);
+      if (req.path !== '/') return res.redirect(302, `${ctx.basePath}/?returnUrl=${encodeURIComponent(req.originalUrl)}`);
       return shell({ title: 'Sign in', body: '<div id="root" data-page="login"></div>', bootstrap: { page: 'login' }, scripts: PLATFORM_BUNDLE, styles: PLATFORM_STYLES });
     }
 
     if (ctx.scope === 'Root') {
-      if (req.path !== '/') return next();
-      return shell({ title: 'Administration', body: '<div id="root" data-page="admin"></div>', bootstrap: { page: 'admin' }, scripts: PLATFORM_BUNDLE, styles: PLATFORM_STYLES });
+      const title = adminTitle(req.path);
+      if (!title) return next();
+      return shell({
+        title,
+        isHome: req.path === '/',
+        body: '<div id="root" data-page="admin"></div>',
+        bootstrap: { page: 'admin' },
+        scripts: PLATFORM_BUNDLE,
+        styles: PLATFORM_STYLES,
+      });
     }
 
     // Tenant scope. /users is the platform's tenant user management page.
@@ -91,7 +116,8 @@ export function pageHandler({ config, services, registry }) {
     if (page.forbidden) throw forbidden();
     const inner = `<div id="app" data-page="${page.mount}"></div>`;
     return shell({
-      title: page.title,
+      title: req.path === '/' ? null : page.title,
+      isHome: req.path === '/',
       body: module.template(appCtx, inner, page),
       bootstrap: { page: page.mount, props: page.props || {}, rights: req.user.rights },
       scripts: module.scripts(),

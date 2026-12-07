@@ -4,9 +4,8 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { readManifest } from '../apps/registry.js';
 import { badRequest, forbidden, notFound, unauthorized } from '../errors.js';
-import { paginated, parsePagination } from '../pagination.js';
 import { isValidSlug } from '../routing/hosts.js';
-import { validate } from '../validation.js';
+import { parseOrThrow, validate } from '../validation.js';
 import { createUserSchema, tenantUserOperations, updateUserSchema } from '../users/routes.js';
 import { INVITE_CHANNELS, sendInvitation } from '../users/invitations.js';
 import { Rights } from '../rights.js';
@@ -26,7 +25,7 @@ const applicationSchema = z.object({
 const applicationUpdateSchema = applicationSchema.omit({ Slug: true, FolderIdentifier: true }).partial();
 
 const tenantFields = {
-  Name: z.string().min(1).max(150),
+  Name: z.string().trim().min(1).max(150),
   StateCode: stateCode,
   Status: z.enum(['Enabled', 'Disabled', 'Suspended']).optional(),
   PaymentTier: z.enum(['Free', 'Paid']).optional(),
@@ -41,7 +40,18 @@ const tenantSchema = z.object({
   Invite: z.enum(INVITE_CHANNELS),
 });
 const tenantUpdateSchema = z.object(tenantFields).partial();
+const settingScope = {
+  applicationId: z.coerce.number().int().positive().nullable().optional(),
+  tenantId: z.coerce.number().int().positive().nullable().optional(),
+  userId: z.coerce.number().int().positive().nullable().optional(),
+};
+const settingSchema = z.object({
+  ...settingScope,
+  name: z.string().trim().min(1).max(100).regex(/^[A-Za-z][A-Za-z0-9_.-]*$/, 'Start with a letter; use letters, numbers, dot, dash or underscore.'),
+  value: z.string().max(65000),
+});
 const rootUserSchema = z.object({ email: z.string().max(255).optional().nullable(), phone: z.string().max(30).optional().nullable() });
+const rootUserUpdateSchema = rootUserSchema.extend({ status: z.enum(['Active', 'Disabled']).optional() });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
@@ -67,8 +77,57 @@ export function adminRouter({ config, services, registry }) {
     return { tenant, application };
   }
 
+  // A settings level: platform (no ids), application, tenant of that application, or user of that tenant.
+  async function settingLevel(input) {
+    const level = { applicationId: input.applicationId || null, tenantId: input.tenantId || null, userId: input.userId || null };
+    if (level.userId && !level.tenantId) throw badRequest('A user setting needs its tenant.', 'InvalidSettingLevel');
+    if (level.tenantId && !level.applicationId) throw badRequest('A tenant setting needs its application.', 'InvalidSettingLevel');
+    if (level.applicationId && !(await services.applications.get(level.applicationId))) throw notFound('Application not found.', 'ApplicationNotFound');
+    if (level.tenantId) {
+      const tenant = await services.tenants.get(level.tenantId);
+      if (!tenant || tenant.ApplicationId !== level.applicationId) throw notFound('Tenant not found.', 'TenantNotFound');
+    }
+    if (level.userId) {
+      const user = await services.users.getById(level.userId);
+      if (!user || user.TenantId !== level.tenantId) throw notFound('User not found.', 'UserNotFound');
+    }
+    return level;
+  }
+
+  // The audit entity for a setting: its name, prefixed with the user for user-level settings.
+  const settingEntity = (level, name) => (level.userId ? `user:${level.userId}:${name}` : name).slice(0, 50);
+
+  // Settings
+  // Lists are paged, sorted and searched on the server: page, pageSize, sort, sortDir, search.
+  router.get('/settings', async (req, res) => {
+    const level = await settingLevel(parseOrThrow(z.object(settingScope).passthrough(), req.query));
+    res.json(await services.settings.list(level, req.query));
+  });
+
+  router.put('/settings', validate(settingSchema), async (req, res) => {
+    const level = await settingLevel(req.valid.body);
+    await services.settings.set(level, req.valid.body.name, req.valid.body.value);
+    await audit(req, 'Update', 'Setting', settingEntity(level, req.valid.body.name), { applicationId: level.applicationId, tenantId: level.tenantId });
+    res.json(await services.settings.list(level));
+  });
+
+  router.delete('/settings', validate(settingSchema.omit({ value: true })), async (req, res) => {
+    const level = await settingLevel(req.valid.body);
+    if (!(await services.settings.remove(level, req.valid.body.name))) throw notFound('Setting not found.', 'SettingNotFound');
+    await audit(req, 'Delete', 'Setting', settingEntity(level, req.valid.body.name), { applicationId: level.applicationId, tenantId: level.tenantId });
+    res.json(await services.settings.list(level));
+  });
+
   // Applications
-  router.get('/applications', async (req, res) => res.json({ items: await services.applications.list() }));
+  router.get('/applications', async (req, res) => res.json(await services.applications.list(req.query)));
+
+  router.get('/applications/options', async (req, res) => res.json({ items: await services.applications.options() }));
+
+  router.get('/applications/:id', async (req, res) => {
+    const application = await services.applications.get(Number(req.params.id));
+    if (!application) throw notFound('Application not found.', 'ApplicationNotFound');
+    res.json(application);
+  });
 
   router.post('/applications', validate(applicationSchema), async (req, res) => {
     const application = await services.applications.register(req.valid.body);
@@ -103,10 +162,7 @@ export function adminRouter({ config, services, registry }) {
   });
 
   // Tenants
-  router.get('/tenants', async (req, res) => {
-    const applicationId = req.query.applicationId ? Number(req.query.applicationId) : null;
-    res.json({ items: await services.tenants.list(applicationId) });
-  });
+  router.get('/tenants', async (req, res) => res.json(await services.tenants.list(req.query)));
 
   // Creating a tenant also creates its first Owner, flagged as platform-managed, and invites them.
   router.post('/tenants', validate(tenantSchema), async (req, res) => {
@@ -139,6 +195,12 @@ export function adminRouter({ config, services, registry }) {
     res.status(201).json({ tenant, ownerUserId: owner.userId });
   });
 
+  router.get('/tenants/:id', async (req, res) => {
+    const { tenant } = await loadTenant(req.params.id);
+    const logoUrl = tenant.LogoKey ? await services.storage.platform.presign(tenant.LogoKey).catch(() => null) : null;
+    res.json({ ...tenant, logoUrl });
+  });
+
   router.put('/tenants/:id', validate(tenantUpdateSchema), async (req, res) => {
     const tenant = await services.tenants.update(Number(req.params.id), req.valid.body);
     await audit(req, 'Update', 'Tenant', tenant.Id, { applicationId: tenant.ApplicationId, tenantId: tenant.Id });
@@ -169,15 +231,18 @@ export function adminRouter({ config, services, registry }) {
   // Users in any tenant
   router.get('/tenants/:id/users', async (req, res) => {
     const { tenant } = await loadTenant(req.params.id);
-    const page = parsePagination(req.query);
-    const { items, total } = await services.users.listTenantUsers(tenant.Id, page);
-    res.json(paginated(items, total, page));
+    res.json(await services.users.listTenantUsers(tenant.Id, req.query));
   });
 
   router.post('/tenants/:id/users', validate(createUserSchema), async (req, res) => {
     const { tenant, application } = await loadTenant(req.params.id);
     const user = await userOps.create({ actor: req.user, application, tenant, body: req.valid.body, requestHost: req.ctx.requestHost });
     res.status(201).json(user);
+  });
+
+  router.get('/tenants/:id/users/:userId', async (req, res) => {
+    const { tenant } = await loadTenant(req.params.id);
+    res.json(await userOps.get({ tenant, userId: Number(req.params.userId) }));
   });
 
   router.put('/tenants/:id/users/:userId', validate(updateUserSchema), async (req, res) => {
@@ -192,7 +257,7 @@ export function adminRouter({ config, services, registry }) {
   });
 
   // Root users
-  router.get('/root-users', async (req, res) => res.json({ items: await services.users.listRootUsers() }));
+  router.get('/root-users', async (req, res) => res.json(await services.users.listRootUsers(req.query)));
 
   router.post('/root-users', validate(rootUserSchema), async (req, res) => {
     const user = await services.users.createRootUser(req.valid.body);
@@ -200,10 +265,11 @@ export function adminRouter({ config, services, registry }) {
     res.status(201).json(user);
   });
 
-  router.put('/root-users/:id', validate(z.object({ status: z.enum(['Active', 'Disabled']) })), async (req, res) => {
+  router.put('/root-users/:id', validate(rootUserUpdateSchema), async (req, res) => {
     const id = Number(req.params.id);
-    if (id === req.user.id) throw badRequest('You cannot change your own status.', 'SelfChange');
-    await services.users.setRootUserStatus(id, req.valid.body.status);
+    const { status, email, phone } = req.valid.body;
+    if (status && id === req.user.id) throw badRequest('You cannot change your own status.', 'SelfChange');
+    await services.users.updateRootUser({ userId: id, status, email, phone });
     await audit(req, 'Update', 'RootUser', id);
     res.json(await services.users.getById(id));
   });

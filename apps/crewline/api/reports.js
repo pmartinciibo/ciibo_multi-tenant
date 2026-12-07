@@ -105,16 +105,29 @@ export function registerReportRoutes(router, { services }) {
     res.type('text/csv').send(lines.join('\r\n'));
   });
 
+  // Paged, sorted and searched on the server: page, pageSize, sort, sortDir, search, from, to, site.
   router.get('/map/activities', requireAny(services, R.ManageUsers), async (req, res) => {
-    const { from, to } = parse(rangeSchema, req.query);
+    const { from, to } = parse(rangeSchema, { from: req.query.from, to: req.query.to });
     if (addDays(from, 366) < to) throw fail.badRequest('Choose a range of a year or less.', 'RangeTooLong');
-    const [items] = await db.query(
-      `SELECT a.Id, a.ActivityType, a.ActivityWhen, a.LocalDate, a.Latitude, a.Longitude, a.LocationAccuracy, a.OutsideSite,
-         p.Name AS ProjectName, p.SiteLatitude, p.SiteLongitude, CONCAT(m.FirstName, ' ', m.LastName) AS ForemanName
-       FROM crewline_Activities a JOIN crewline_Projects p ON p.Id = a.ProjectId JOIN crewline_Members m ON m.Id = a.ForemanMemberId
-       WHERE a.TenantId = ? AND a.LocalDate BETWEEN ? AND ? AND a.Latitude IS NOT NULL ORDER BY a.ActivityWhen DESC`,
-      [req.appCtx.tenant.Id, from, to],
-    );
-    res.json({ items });
+    const site = req.query.site === 'Outside' ? 1 : req.query.site === 'Inside' ? 0 : null;
+    res.json(await services.pagedList(req.query, {
+      select: `a.Id, a.ActivityType, a.ActivityWhen, a.LocalDate, a.Latitude, a.Longitude, a.LocationAccuracy, a.OutsideSite,
+        p.Name AS ProjectName, p.SiteLatitude, p.SiteLongitude, CONCAT(m.FirstName, ' ', m.LastName) AS ForemanName`,
+      from: 'crewline_Activities a JOIN crewline_Projects p ON p.Id = a.ProjectId JOIN crewline_Members m ON m.Id = a.ForemanMemberId',
+      where: 'a.TenantId = ? AND a.LocalDate BETWEEN ? AND ? AND a.Latitude IS NOT NULL AND (? IS NULL OR a.OutsideSite = ?)',
+      params: [req.appCtx.tenant.Id, from, to, site, site],
+      sorts: {
+        when: 'a.ActivityWhen',
+        type: 'a.ActivityType',
+        foreman: "CONCAT(m.LastName, ' ', m.FirstName)",
+        project: 'p.Name',
+        location: 'a.Latitude',
+        accuracy: 'a.LocationAccuracy',
+        site: 'a.OutsideSite',
+      },
+      defaultSort: { key: 'when', dir: 'desc' },
+      search: ["CONCAT(m.FirstName, ' ', m.LastName)", 'p.Name'],
+      idColumn: 'a.Id',
+    }));
   });
 }
