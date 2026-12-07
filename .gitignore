@@ -6,3 +6,5 @@ backups/
 platform/static/build/
 apps/*/static/build/
 coverage/
+storage-test/
+*.log
