@@ -31,6 +31,11 @@ describe('host routing in Development', () => {
     expect(bootstrapOf(res.text)).toMatchObject({ scope: 'Root', basePath: '' });
   });
 
+  it('puts the Ciibo Platform mark on every page, linking to the dashboard under the base path', async () => {
+    expect((await get('ciibo.com.localhost:3000', '/')).text).toMatch(/<a class="platform-brand" href="\/"[^>]*>[\s\S]*Ciibo <strong>Platform<\/strong>/);
+    expect((await get('crewline.ciibo.com.localhost:3000', '/acme/')).text).toContain('<a class="platform-brand" href="/acme/"');
+  });
+
   it('answers unknown hosts with 404 and a request ID', async () => {
     const res = await get('example.com', '/');
     expect(res.status).toBe(404);

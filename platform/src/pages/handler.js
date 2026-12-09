@@ -1,26 +1,39 @@
 import { forbidden } from '../errors.js';
 import { hasRight, Rights } from '../rights.js';
 import { setSessionCookie } from '../auth/session.js';
-import { messagePage, renderShell } from './render.js';
+import { messagePage, parentPath, renderShell } from './render.js';
 
 const PLATFORM_BUNDLE = ['/static/build/main.js'];
 const PLATFORM_STYLES = [];
 
-// The root admin's pages: a dashboard hub and one page per list or record. The bundle routes by path;
-// detail pages replace the generic title with the record's name once it loads.
+// The root admin's pages, a URL hierarchy under the dashboard:
+//   /settings, /root-users, /applications
+//   /applications/:a/settings | /roles | /tenants   (an application has no page of its own)
+//   /applications/:a/tenants/:t[/settings | /users]
+//   /applications/:a/tenants/:t/users/:u[/settings]
+// The bundle routes by path; pages replace the generic title with the record's name once it loads.
+const APP = '/applications/\\d+';
+const TENANT = `${APP}/tenants/\\d+`;
+const USER = `${TENANT}/users/\\d+`;
 const ADMIN_PAGES = [
-  [/^\/$/, 'Administration'],
-  [/^\/settings$/, 'Settings'],
-  [/^\/root-users$/, 'Root users'],
-  [/^\/applications$/, 'Applications'],
-  [/^\/applications\/\d+$/, 'Application'],
-  [/^\/applications\/\d+\/roles$/, 'Roles'],
-  [/^\/tenants$/, 'Tenants'],
-  [/^\/tenants\/\d+$/, 'Tenant'],
-  [/^\/tenants\/\d+\/users$/, 'Users'],
-  [/^\/tenants\/\d+\/users\/\d+$/, 'User'],
-];
-const adminTitle = (path) => ADMIN_PAGES.find(([pattern]) => pattern.test(path))?.[1] || null;
+  ['/', 'Administration'],
+  ['/settings', 'Settings'],
+  ['/root-users', 'Root users'],
+  ['/applications', 'Applications'],
+  [`${APP}/settings`, 'Settings'],
+  [`${APP}/roles`, 'Roles'],
+  [`${APP}/tenants`, 'Tenants'],
+  [TENANT, 'Tenant'],
+  [`${TENANT}/settings`, 'Settings'],
+  [`${TENANT}/users`, 'Users'],
+  [USER, 'User'],
+  [`${USER}/settings`, 'Settings'],
+].map(([path, title]) => [new RegExp(`^${path}/?$`), title]);
+export const adminTitle = (path) => ADMIN_PAGES.find(([pattern]) => pattern.test(path))?.[1] || null;
+
+// Where an admin page's Back button goes when the tab has no trail of pages to return through (opened
+// directly): the admin page one step up. With a trail, static/shell.js sends Back to the page you came from.
+export const adminBackTo = (path) => parentPath(path, (parent) => adminTitle(parent) !== null);
 
 async function tenantLogoUrl(services, tenant) {
   if (!tenant?.LogoKey) return null;
@@ -93,9 +106,12 @@ export function pageHandler({ config, services, registry }) {
     if (ctx.scope === 'Root') {
       const title = adminTitle(req.path);
       if (!title) return next();
+      const backTo = adminBackTo(req.path);
       return shell({
         title,
         isHome: req.path === '/',
+        backTo,
+        backLabel: adminTitle(backTo),
         body: '<div id="root" data-page="admin"></div>',
         bootstrap: { page: 'admin' },
         scripts: PLATFORM_BUNDLE,
@@ -115,9 +131,13 @@ export function pageHandler({ config, services, registry }) {
     if (!page) return next();
     if (page.forbidden) throw forbidden();
     const inner = `<div id="app" data-page="${page.mount}"></div>`;
+    const backTo = parentPath(req.path);
+    const backPage = backTo === '/' ? null : await module.getPage({ ...appCtx, path: backTo });
     return shell({
       title: req.path === '/' ? null : page.title,
       isHome: req.path === '/',
+      backTo,
+      backLabel: backPage?.title || null,
       body: module.template(appCtx, inner, page),
       bootstrap: { page: page.mount, props: page.props || {}, rights: req.user.rights },
       scripts: module.scripts(),

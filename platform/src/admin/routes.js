@@ -121,8 +121,6 @@ export function adminRouter({ config, services, registry }) {
   // Applications
   router.get('/applications', async (req, res) => res.json(await services.applications.list(req.query)));
 
-  router.get('/applications/options', async (req, res) => res.json({ items: await services.applications.options() }));
-
   router.get('/applications/:id', async (req, res) => {
     const application = await services.applications.get(Number(req.params.id));
     if (!application) throw notFound('Application not found.', 'ApplicationNotFound');

@@ -8,6 +8,15 @@ export function setHeading(text) {
   if (text) document.title = document.title.replace(/^[^·]*/, `${text} `);
 }
 
+// Names the header's "← Back to …" destination when it is the page one step up and that page is a record
+// that loads after this one. When Back follows the tab's trail (static/shell.js), its label is already the
+// page you came from, and this leaves it alone.
+export function setBackLabel(text) {
+  const button = document.getElementById('back-button');
+  const label = document.getElementById('back-label');
+  if (label && text && !button?.hasAttribute('data-trail')) label.textContent = text;
+}
+
 export function Panel({ title, actions, children, className = '' }) {
   return (
     <section className={`panel ${className}`.trim()}>

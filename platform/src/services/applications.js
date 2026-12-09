@@ -16,13 +16,17 @@ export function rolesToSeed(manifest) {
 }
 
 const TENANT_COUNT = '(SELECT COUNT(*) FROM platform_Tenants t WHERE t.ApplicationId = a.Id)';
+const ROLE_COUNT = '(SELECT COUNT(*) FROM platform_Roles r WHERE r.ApplicationId = a.Id)';
+// Settings stored at the application level itself (not a tenant's or user's).
+const SETTING_COUNT = '(SELECT COUNT(*) FROM platform_Settings s WHERE s.ApplicationKey = a.Id AND s.TenantKey = 0 AND s.UserKey = 0)';
 
 export function createApplicationService({ db }) {
-  // One page of applications, each with its tenant count. query: page, pageSize, sort, sortDir, search, status.
+  // One page of applications, each with its tenant, role and setting counts.
+  // query: page, pageSize, sort, sortDir, search, status.
   async function list(query = {}) {
     const status = ['Enabled', 'Disabled'].includes(query.status) ? query.status : null;
     return pagedList(db, query, {
-      select: `a.*, ${TENANT_COUNT} AS TenantCount`,
+      select: `a.*, ${TENANT_COUNT} AS TenantCount, ${ROLE_COUNT} AS RoleCount, ${SETTING_COUNT} AS SettingCount`,
       from: 'platform_Applications a',
       where: '? IS NULL OR a.Status = ?',
       params: [status, status],
@@ -39,12 +43,6 @@ export function createApplicationService({ db }) {
       search: ['a.Name', 'a.Slug', 'a.DefaultUrl', 'a.SecondaryUrl'],
       idColumn: 'a.Id',
     });
-  }
-
-  // Every application's id and name, for pickers and filters.
-  async function options() {
-    const [rows] = await db.query('SELECT Id, Name, Status FROM platform_Applications ORDER BY Name');
-    return rows;
   }
 
   async function get(id) {
@@ -120,5 +118,5 @@ export function createApplicationService({ db }) {
     return updated[0];
   }
 
-  return { list, options, get, register, update, listRoles, updateRole };
+  return { list, get, register, update, listRoles, updateRole };
 }

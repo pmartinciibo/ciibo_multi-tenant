@@ -44,7 +44,7 @@ export default class App {
   }
 
   // The application template, placed inside the platform template. Navigation is the dashboard hub:
-  // every other page has the header's "Back to Dashboard", so there is no nav strip here.
+  // every other page has the header's "← Back to Dashboard" (one step up), so there is no nav strip here.
   template(ctx, content) {
     return `<div class="crewline" data-page-path="${escapeHtml(ctx.path)}">${content}</div>`;
   }

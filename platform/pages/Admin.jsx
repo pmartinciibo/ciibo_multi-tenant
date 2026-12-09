@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { api, withQuery } from './api.js';
+import { api } from './api.js';
 import { UserManager } from './UserManager.jsx';
 import { confirmDialog, FormDialog } from './ui/Dialog.jsx';
 import { DataList } from './ui/DataList.jsx';
 import { CheckGroup, Field, MoneyInput, StateInput } from './ui/fields.jsx';
 import { ErrorMessage, Loading, useMessages, withWait } from './ui/feedback.jsx';
 import { count, dateTime, money } from './ui/format.js';
-import { Crumbs, Details, Panel, SectionButton, SectionGroup, SectionRow, setHeading, StatusBadge } from './ui/layout.jsx';
+import { Crumbs, Details, Panel, SectionButton, SectionGroup, SectionRow, setBackLabel, setHeading, StatusBadge } from './ui/layout.jsx';
 
 // The root admin section: a dashboard hub and one page per list or record, each at its own URL
 // (the server serves this bundle for every admin path). Editing always happens in a dialog.
@@ -26,73 +26,101 @@ function useRecord(url) {
 
 const userName = (user) => user.EmailAddress || user.PhoneNumber || `User ${user.Id}`;
 
+// Page URLs: a hierarchy under the dashboard, so every record is named by its path, never a query string.
+const paths = {
+  application: (a) => `/applications/${a}`,
+  tenant: (a, t) => `/applications/${a}/tenants/${t}`,
+  user: (a, t, u) => `/applications/${a}/tenants/${t}/users/${u}`,
+};
+
+// Loads the records a path names (application, then tenant, then user) and checks that each belongs
+// to the one above it, so /applications/1/tenants/9 is not found when tenant 9 is another application's.
+function usePathRecords({ applicationId, tenantId, userId }) {
+  const [records, setRecords] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    const load = async () => {
+      const found = {};
+      if (applicationId) found.application = await api(`${ADMIN}/applications/${applicationId}`);
+      if (tenantId) {
+        found.tenant = await api(`${ADMIN}/tenants/${tenantId}`);
+        if (String(found.tenant.ApplicationId) !== String(applicationId)) throw new Error('This tenant does not belong to that application.');
+      }
+      if (userId) found.user = await api(`${ADMIN}/tenants/${tenantId}/users/${userId}`);
+      setRecords(found);
+    };
+    load().catch(setError);
+  }, [applicationId, tenantId, userId]);
+  const update = (key) => (value) => setRecords((current) => ({ ...current, [key]: value }));
+  return { ...(records || {}), loaded: !!records, error, setApplication: update('application'), setTenant: update('tenant'), setUser: update('user') };
+}
+
+// Breadcrumbs from the dashboard down to the page: one crumb per level of the path, then `last`
+// (a child list such as 'Tenants'), which is the only crumb without a link.
+function trail({ application, tenant, user }, last) {
+  const items = [['Dashboard', '/']];
+  if (application) {
+    // An application has no page of its own: its name is plain text, its lists hang off it.
+    items.push(['Applications', '/applications'], [application.Name]);
+  }
+  if (tenant) {
+    items.push(['Tenants', `${paths.application(application.Id)}/tenants`], [tenant.Name, paths.tenant(application.Id, tenant.Id)]);
+  }
+  if (user) {
+    items.push(['Users', `${paths.tenant(application.Id, tenant.Id)}/users`], [userName(user), paths.user(application.Id, tenant.Id, user.Id)]);
+  }
+  if (last) items.push([last]);
+  else items[items.length - 1] = [items[items.length - 1][0]];
+  return items;
+}
+
+// Shows the error or a spinner until the path's records load; otherwise renders the page.
+function PathPage({ records, children }) {
+  if (records.error) return <Panel><ErrorMessage error={records.error} /></Panel>;
+  if (!records.loaded) return <Panel><Loading /></Panel>;
+  return children();
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
 
 function AdminDashboard() {
-  const { data, error } = useRecord(withQuery(`${ADMIN}/applications`, { pageSize: 200 }));
   return (
-    <>
-      <ErrorMessage error={error} />
-      <SectionRow>
-        <SectionGroup title="Platform">
-          <SectionButton href="/settings">Platform settings</SectionButton>
-          <SectionButton href="/root-users">Root users</SectionButton>
-        </SectionGroup>
-        <SectionGroup title="Applications">
-          <SectionButton href="/applications" value={data ? count(data.pagination.TotalCount) : '…'}>Applications</SectionButton>
-          <SectionButton href="/tenants">All tenants</SectionButton>
-        </SectionGroup>
-      </SectionRow>
-      {data?.items.length > 0 && (
-        <SectionRow>
-          <SectionGroup title="Tenants by application">
-            {data.items.map((app) => (
-              <SectionButton key={app.Id} href={`/tenants?applicationId=${app.Id}`} value={count(app.TenantCount)}>{app.Name}</SectionButton>
-            ))}
-          </SectionGroup>
-        </SectionRow>
-      )}
-    </>
+    <SectionRow>
+      <SectionGroup title="Manage">
+        <SectionButton href="/settings">Settings</SectionButton>
+        <SectionButton href="/root-users">Root Users</SectionButton>
+        <SectionButton href="/applications">Applications</SectionButton>
+      </SectionGroup>
+    </SectionRow>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Settings at one level: platform, application, tenant or user (from the query string)
+// Settings at one level: platform (/settings), application, tenant or user (…/settings under its path)
 // ---------------------------------------------------------------------------
 
-function readLevel() {
-  const params = new URLSearchParams(window.location.search);
-  const id = (key) => Number.parseInt(params.get(key), 10) || null;
-  return { applicationId: id('applicationId'), tenantId: id('tenantId'), userId: id('userId') };
+function SettingsPage(ids) {
+  const records = usePathRecords(ids);
+  const { application, tenant, user } = records;
+  useEffect(() => {
+    if (!records.loaded) return;
+    const what = user ? userName(user) : tenant?.Name || application?.Name || 'Platform';
+    setHeading(`${what} settings`);
+    // The parent of a tenant's or user's settings is that record's own page.
+    if (user) setBackLabel(userName(user));
+    else if (tenant) setBackLabel(tenant.Name);
+  }, [records.loaded]);
+  return <PathPage records={records}>{() => <SettingsList records={records} />}</PathPage>;
 }
 
-function SettingsPage() {
-  const [level] = useState(readLevel);
-  const [names, setNames] = useState({});
+function SettingsList({ records }) {
+  const level = { applicationId: records.application?.Id || null, tenantId: records.tenant?.Id || null, userId: records.user?.Id || null };
   const [dialog, setDialog] = useState(null); // { kind: 'add' | 'edit', name, value }
   const [reloadKey, setReloadKey] = useState(0);
   const [messages, notify] = useMessages();
-
-  useEffect(() => {
-    const load = async () => {
-      const found = {};
-      if (level.applicationId) found.application = await api(`${ADMIN}/applications/${level.applicationId}`);
-      if (level.tenantId) found.tenant = await api(`${ADMIN}/tenants/${level.tenantId}`);
-      if (level.userId) found.user = await api(`${ADMIN}/tenants/${level.tenantId}/users/${level.userId}`);
-      setNames(found);
-      const what = found.user ? userName(found.user) : found.tenant?.Name || found.application?.Name || 'Platform';
-      setHeading(`${what} settings`);
-    };
-    load().catch(notify.error);
-  }, []);
-
-  const crumbs = [];
-  if (names.application) crumbs.push(['Applications', '/applications'], [names.application.Name, `/applications/${names.application.Id}`]);
-  if (names.tenant) crumbs.push([names.tenant.Name, `/tenants/${names.tenant.Id}`]);
-  if (names.user) crumbs.push([userName(names.user), `/tenants/${names.tenant.Id}/users/${names.user.Id}`]);
-  crumbs.push(['Settings']);
+  const crumbs = trail(records, 'Settings');
 
   async function save() {
     await api(`${ADMIN}/settings`, { method: 'PUT', body: { ...level, name: dialog.name, value: dialog.value } });
@@ -114,7 +142,7 @@ function SettingsPage() {
 
   return (
     <Panel>
-      {crumbs.length > 1 && <Crumbs items={crumbs} />}
+      <Crumbs items={crumbs} />
       {messages}
       <DataList
         load={(query) => api(`${ADMIN}/settings`, { query: { ...level, ...query } })}
@@ -190,6 +218,7 @@ function RootUsersPage() {
 
   return (
     <Panel>
+      <Crumbs items={trail({}, 'Root users')} />
       {messages}
       <DataList
         load={(query) => api(`${ADMIN}/root-users`, { query })}
@@ -275,6 +304,7 @@ function ApplicationsPage() {
 
   return (
     <Panel>
+      <Crumbs items={trail({}, 'Applications')} />
       {messages}
       <DataList
         load={(query) => api(`${ADMIN}/applications`, { query })}
@@ -285,17 +315,18 @@ function ApplicationsPage() {
         filters={[{ key: 'status', label: 'Status', options: [['', 'All'], ['Enabled', 'Enabled'], ['Disabled', 'Disabled']] }]}
         toolbarEnd={<button type="button" className="btn btn-primary" onClick={() => setDialog({})}>+ Add application</button>}
         columns={[
-          { key: 'name', label: 'Name', render: (a) => <a href={`/applications/${a.Id}`}>{a.Name}</a>, card: 'title' },
+          { key: 'name', label: 'Name', field: 'Name', card: 'title' },
           { key: 'slug', label: 'Slug', render: (a) => <span className="mono">{a.Slug}</span> },
           { key: 'defaultUrl', label: 'Default URL', field: 'DefaultUrl' },
           { key: 'secondaryUrl', label: 'Secondary URL', render: (a) => a.SecondaryUrl || '—' },
           { key: 'folder', label: 'Folder', render: (a) => <span className="mono">apps/{a.FolderIdentifier}</span> },
-          { key: 'tenants', label: 'Tenants', render: (a) => count(a.TenantCount), className: 'num' },
           { key: 'status', label: 'Status', render: (a) => <StatusBadge value={a.Status} /> },
         ]}
         actions={(a) => (
           <>
-            <a className="btn btn-sm btn-secondary" href={`/applications/${a.Id}`}>Open</a>
+            <a className="btn btn-sm btn-secondary" href={`${paths.application(a.Id)}/settings`}>Settings ({count(a.SettingCount)})</a>
+            <a className="btn btn-sm btn-secondary" href={`${paths.application(a.Id)}/roles`}>Roles ({count(a.RoleCount)})</a>
+            <a className="btn btn-sm btn-secondary" href={`${paths.application(a.Id)}/tenants`}>Tenants ({count(a.TenantCount)})</a>
             <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ application: a })}>Edit</button>
           </>
         )}
@@ -314,59 +345,16 @@ function ApplicationsPage() {
   );
 }
 
-function ApplicationPage({ id }) {
-  const { data: app, error, setData } = useRecord(`${ADMIN}/applications/${id}`);
-  const [editing, setEditing] = useState(false);
-  const [messages, notify] = useMessages();
-  useEffect(() => app && setHeading(app.Name), [app]);
-
-  if (error) return <Panel><ErrorMessage error={error} /></Panel>;
-  if (!app) return <Panel><Loading /></Panel>;
-  return (
-    <Panel
-      title="Application"
-      actions={
-        <>
-          <a className="btn btn-secondary" href={`/tenants?applicationId=${app.Id}`}>Tenants</a>
-          <a className="btn btn-secondary" href={`/applications/${app.Id}/roles`}>Roles</a>
-          <a className="btn btn-secondary" href={`/settings?applicationId=${app.Id}`}>Settings</a>
-          <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>Edit</button>
-        </>
-      }
-    >
-      <Crumbs items={[['Applications', '/applications'], [app.Name]]} />
-      {messages}
-      <Details
-        items={[
-          ['Name', app.Name],
-          ['Slug', <span className="mono">{app.Slug}</span>],
-          ['Folder', <span className="mono">apps/{app.FolderIdentifier}</span>],
-          ['Default URL', app.DefaultUrl],
-          ['Secondary URL', app.SecondaryUrl],
-          ['Status', <StatusBadge value={app.Status} />],
-          ['Registered', dateTime(app.CreatedAt)],
-        ]}
-      />
-      {editing && (
-        <ApplicationDialog
-          application={app}
-          onClose={() => setEditing(false)}
-          onSaved={(saved) => {
-            setData(saved);
-            notify.success(`${saved.Name} saved.`);
-          }}
-        />
-      )}
-    </Panel>
-  );
-}
-
 function RolesPage({ applicationId }) {
   const { data: app } = useRecord(`${ADMIN}/applications/${applicationId}`);
   const { data, error, reload } = useRecord(`${ADMIN}/applications/${applicationId}/roles`);
   const [editing, setEditing] = useState(null); // { role, rights: number[], status }
   const [messages, notify] = useMessages();
-  useEffect(() => app && setHeading(`${app.Name} roles`), [app]);
+  // A block body: an effect may return only a cleanup function. Returning `app && …` gave React null to
+  // call as the cleanup when app loaded, which crashed the whole page.
+  useEffect(() => {
+    if (app) setHeading(`${app.Name} roles`);
+  }, [app]);
 
   const rightsOf = (role) => data.rights.filter((r) => (Number(role.Rights) & r.value) !== 0).map((r) => r.name).join(', ') || '—';
 
@@ -379,7 +367,7 @@ function RolesPage({ applicationId }) {
 
   return (
     <Panel>
-      <Crumbs items={[['Applications', '/applications'], [app?.Name || '…', `/applications/${applicationId}`], ['Roles']]} />
+      <Crumbs items={trail({ application: app || { Id: applicationId, Name: '…' } }, 'Roles')} />
       {messages}
       <ErrorMessage error={error} />
       <DataList
@@ -429,12 +417,12 @@ function RolesPage({ applicationId }) {
 
 const TENANT_STATUSES = ['Enabled', 'Suspended', 'Disabled'];
 
-// Creates a tenant with its first Owner (no tenant given) or edits one.
-function TenantDialog({ tenant, applications = [], defaultApplicationId, onSaved, onClose }) {
+// Creates a tenant of the application with its first Owner (no tenant given) or edits one.
+function TenantDialog({ tenant, application, onSaved, onClose }) {
   const [form, setForm] = useState(
     tenant
       ? { Name: tenant.Name, StateCode: tenant.StateCode, Status: tenant.Status, PaymentTier: tenant.PaymentTier, MonthlyPaymentCharge: Number(tenant.MonthlyPaymentCharge), CurrencyCode: tenant.CurrencyCode }
-      : { ApplicationId: defaultApplicationId || applications[0]?.Id || '', Name: '', Slug: '', StateCode: '', PaymentTier: 'Free', MonthlyPaymentCharge: 0, CurrencyCode: 'USD', email: '', phone: '', Invite: 'Email' },
+      : { Name: '', Slug: '', StateCode: '', PaymentTier: 'Free', MonthlyPaymentCharge: 0, CurrencyCode: 'USD', email: '', phone: '', Invite: 'Email' },
   );
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
 
@@ -447,7 +435,7 @@ function TenantDialog({ tenant, applications = [], defaultApplicationId, onSaved
     const result = await api(`${ADMIN}/tenants`, {
       method: 'POST',
       body: {
-        ApplicationId: Number(form.ApplicationId),
+        ApplicationId: application.Id,
         Name: form.Name,
         Slug: form.Slug,
         StateCode: form.StateCode,
@@ -462,15 +450,8 @@ function TenantDialog({ tenant, applications = [], defaultApplicationId, onSaved
   }
 
   return (
-    <FormDialog title={tenant ? `Edit ${tenant.Name}` : 'New tenant and its Owner'} submitLabel={tenant ? 'Save' : 'Create tenant'} onSave={save} onClose={onClose}>
+    <FormDialog title={tenant ? `Edit ${tenant.Name}` : `New ${application.Name} tenant and its Owner`} submitLabel={tenant ? 'Save' : 'Create tenant'} onSave={save} onClose={onClose}>
       <div className="form-grid">
-        {!tenant && (
-          <Field label="Application" full>
-            <select value={form.ApplicationId} onChange={set('ApplicationId')} required>
-              {applications.map((a) => <option key={a.Id} value={a.Id}>{a.Name}</option>)}
-            </select>
-          </Field>
-        )}
         <Field label="Name" hint={tenant ? undefined : 'Unique within the application.'}><input type="text" value={form.Name} onChange={set('Name')} required maxLength={150} /></Field>
         {!tenant ? (
           <Field label="Slug" hint="Lowercase letters, numbers and hyphens. Fixed once created."><input type="text" value={form.Slug} onChange={set('Slug')} required /></Field>
@@ -511,45 +492,39 @@ function TenantDialog({ tenant, applications = [], defaultApplicationId, onSaved
   );
 }
 
-function useApplicationOptions() {
-  const [applications, setApplications] = useState([]);
+function TenantsPage(ids) {
+  const records = usePathRecords(ids);
   useEffect(() => {
-    api(`${ADMIN}/applications/options`).then((data) => setApplications(data.items), () => setApplications([]));
-  }, []);
-  return applications;
+    if (records.application) setHeading(`${records.application.Name} tenants`);
+  }, [records.application]);
+  return <PathPage records={records}>{() => <TenantsList application={records.application} />}</PathPage>;
 }
 
-function TenantsPage() {
-  const applications = useApplicationOptions();
-  const [applicationId, setApplicationId] = useState('');
+function TenantsList({ application }) {
   const [dialog, setDialog] = useState(null); // { tenant? }
   const [reloadKey, setReloadKey] = useState(0);
   const [messages, notify] = useMessages();
-  const selected = applications.find((a) => String(a.Id) === applicationId);
-  useEffect(() => setHeading(selected ? `${selected.Name} tenants` : 'Tenants'), [selected]);
+  const tenantHref = (t) => paths.tenant(application.Id, t.Id);
 
   return (
     <Panel>
-      {selected && <Crumbs items={[['Applications', '/applications'], [selected.Name, `/applications/${selected.Id}`], ['Tenants']]} />}
+      <Crumbs items={trail({ application }, 'Tenants')} />
       {messages}
       <DataList
-        load={(query) => api(`${ADMIN}/tenants`, { query })}
+        load={(query) => api(`${ADMIN}/tenants`, { query: { ...query, applicationId: application.Id } })}
         reloadKey={reloadKey}
-        onQueryChange={(query) => setApplicationId(query.filters.applicationId)}
         noun={['tenant', 'tenants']}
         searchPlaceholder="Search name, slug or ID"
         defaultSort={{ key: 'name', dir: 'asc' }}
         filters={[
-          { key: 'applicationId', label: 'Application', options: [['', 'All'], ...applications.map((a) => [String(a.Id), a.Name])] },
           { key: 'status', label: 'Status', options: [['', 'All'], ...TENANT_STATUSES.map((s) => [s, s])] },
           { key: 'tier', label: 'Tier', options: [['', 'All'], ['Free', 'Free'], ['Paid', 'Paid']] },
         ]}
         summary={(items) => (items.length ? `· ${money(items.reduce((sum, t) => sum + Number(t.MonthlyPaymentCharge), 0))} monthly on this page.` : '')}
-        toolbarEnd={<button type="button" className="btn btn-primary" disabled={!applications.length} onClick={() => setDialog({})}>+ Add tenant</button>}
+        toolbarEnd={<button type="button" className="btn btn-primary" onClick={() => setDialog({})}>+ Add tenant</button>}
         columns={[
-          { key: 'name', label: 'Name', render: (t) => <a href={`/tenants/${t.Id}`}>{t.Name}</a>, card: 'title' },
+          { key: 'name', label: 'Name', render: (t) => <a href={tenantHref(t)}>{t.Name}</a>, card: 'title' },
           { key: 'slug', label: 'Slug', render: (t) => <span className="mono">{t.Slug}</span> },
-          { key: 'application', label: 'Application', field: 'ApplicationName' },
           { key: 'state', label: 'State', field: 'StateCode' },
           { key: 'tier', label: 'Tier', render: (t) => <StatusBadge value={t.PaymentTier} /> },
           { key: 'charge', label: 'Monthly', render: (t) => `${money(t.MonthlyPaymentCharge)}${t.CurrencyCode !== 'USD' ? ` ${t.CurrencyCode}` : ''}`, className: 'money' },
@@ -558,7 +533,8 @@ function TenantsPage() {
         ]}
         actions={(t) => (
           <>
-            <a className="btn btn-sm btn-secondary" href={`/tenants/${t.Id}`}>Open</a>
+            <a className="btn btn-sm btn-secondary" href={`${tenantHref(t)}/users`}>Users</a>
+            <a className="btn btn-sm btn-secondary" href={`${tenantHref(t)}/settings`}>Settings</a>
             <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ tenant: t })}>Edit</button>
           </>
         )}
@@ -566,8 +542,7 @@ function TenantsPage() {
       {dialog && (
         <TenantDialog
           tenant={dialog.tenant}
-          applications={applications}
-          defaultApplicationId={applicationId}
+          application={application}
           onClose={() => setDialog(null)}
           onSaved={(saved) => {
             notify.success(dialog.tenant ? `${saved.Name} saved.` : `${saved.Name} created. Its Owner was added.`);
@@ -602,27 +577,35 @@ function LogoDialog({ tenant, onSaved, onClose }) {
   );
 }
 
-function TenantPage({ id }) {
-  const { data: tenant, error, setData } = useRecord(`${ADMIN}/tenants/${id}`);
+function TenantPage(ids) {
+  const records = usePathRecords(ids);
+  useEffect(() => {
+    if (!records.tenant) return;
+    setHeading(records.tenant.Name);
+    setBackLabel(`${records.application.Name} tenants`);
+  }, [records.tenant?.Name]);
+  return <PathPage records={records}>{() => <TenantDetails records={records} />}</PathPage>;
+}
+
+function TenantDetails({ records }) {
+  const { application, tenant, setTenant: setData } = records;
   const [dialog, setDialog] = useState(null); // 'edit' | 'logo'
   const [messages, notify] = useMessages();
-  useEffect(() => tenant && setHeading(tenant.Name), [tenant?.Name]);
+  const here = paths.tenant(application.Id, tenant.Id);
 
-  if (error) return <Panel><ErrorMessage error={error} /></Panel>;
-  if (!tenant) return <Panel><Loading /></Panel>;
   return (
     <Panel
       title="Tenant"
       actions={
         <>
-          <a className="btn btn-secondary" href={`/tenants/${tenant.Id}/users`}>Users</a>
-          <a className="btn btn-secondary" href={`/settings?applicationId=${tenant.ApplicationId}&tenantId=${tenant.Id}`}>Settings</a>
+          <a className="btn btn-secondary" href={`${here}/users`}>Users</a>
+          <a className="btn btn-secondary" href={`${here}/settings`}>Settings</a>
           <button type="button" className="btn btn-secondary" onClick={() => setDialog('logo')}>Change logo</button>
           <button type="button" className="btn btn-primary" onClick={() => setDialog('edit')}>Edit</button>
         </>
       }
     >
-      <Crumbs items={[['Tenants', `/tenants?applicationId=${tenant.ApplicationId}`], [tenant.Name]]} />
+      <Crumbs items={trail(records)} />
       {messages}
       <Details
         items={[
@@ -639,6 +622,7 @@ function TenantPage({ id }) {
       {dialog === 'edit' && (
         <TenantDialog
           tenant={tenant}
+          application={application}
           onClose={() => setDialog(null)}
           onSaved={(saved) => {
             setData({ ...saved, logoUrl: tenant.logoUrl });
@@ -660,20 +644,27 @@ function TenantPage({ id }) {
   );
 }
 
-function TenantUsersPage({ tenantId }) {
-  const { data: tenant, error } = useRecord(`${ADMIN}/tenants/${tenantId}`);
-  useEffect(() => tenant && setHeading(`${tenant.Name} users`), [tenant]);
-  if (error) return <Panel><ErrorMessage error={error} /></Panel>;
-  if (!tenant) return <Panel><Loading /></Panel>;
+function TenantUsersPage(ids) {
+  const records = usePathRecords(ids);
+  const { application, tenant } = records;
+  useEffect(() => {
+    if (!tenant) return;
+    setHeading(`${tenant.Name} users`);
+    setBackLabel(tenant.Name);
+  }, [tenant]);
   return (
-    <Panel>
-      <Crumbs items={[['Tenants', `/tenants?applicationId=${tenant.ApplicationId}`], [tenant.Name, `/tenants/${tenant.Id}`], ['Users']]} />
-      <UserManager
-        apiBase={`${ADMIN}/tenants/${tenant.Id}/users`}
-        rolesUrl={`${ADMIN}/applications/${tenant.ApplicationId}/roles`}
-        openHref={(user) => `/tenants/${tenant.Id}/users/${user.Id}`}
-      />
-    </Panel>
+    <PathPage records={records}>
+      {() => (
+        <Panel>
+          <Crumbs items={trail(records, 'Users')} />
+          <UserManager
+            apiBase={`${ADMIN}/tenants/${tenant.Id}/users`}
+            rolesUrl={`${ADMIN}/applications/${application.Id}/roles`}
+            openHref={(user) => paths.user(application.Id, tenant.Id, user.Id)}
+          />
+        </Panel>
+      )}
+    </PathPage>
   );
 }
 
@@ -681,17 +672,25 @@ function TenantUsersPage({ tenantId }) {
 // One tenant user
 // ---------------------------------------------------------------------------
 
-function UserPage({ tenantId, userId }) {
-  const base = `${ADMIN}/tenants/${tenantId}/users/${userId}`;
-  const { data: tenant } = useRecord(`${ADMIN}/tenants/${tenantId}`);
-  const { data: user, error, setData } = useRecord(base);
+function UserPage(ids) {
+  const records = usePathRecords(ids);
+  useEffect(() => {
+    if (!records.user) return;
+    setHeading(userName(records.user));
+    setBackLabel(`${records.tenant.Name} users`);
+  }, [records.user]);
+  return <PathPage records={records}>{() => <UserDetails records={records} />}</PathPage>;
+}
+
+function UserDetails({ records }) {
+  const { application, tenant, user, setUser: setData } = records;
+  const base = `${ADMIN}/tenants/${tenant.Id}/users/${user.Id}`;
   const [roles, setRoles] = useState(null);
   const [dialog, setDialog] = useState(null); // { kind: 'edit' | 'roles' | 'invite', ... }
   const [messages, notify] = useMessages();
-  useEffect(() => user && setHeading(userName(user)), [user]);
   useEffect(() => {
-    if (tenant) api(`${ADMIN}/applications/${tenant.ApplicationId}/roles`).then(setRoles, notify.error);
-  }, [tenant?.ApplicationId]);
+    api(`${ADMIN}/applications/${application.Id}/roles`).then(setRoles, notify.error);
+  }, [application.Id]);
 
   async function update(body, message) {
     setData(await api(base, { method: 'PUT', body }));
@@ -706,8 +705,6 @@ function UserPage({ tenantId, userId }) {
     update({ status }, status === 'Disabled' ? 'User disabled and signed out.' : 'User enabled.').catch(notify.error);
   }
 
-  if (error) return <Panel><ErrorMessage error={error} /></Panel>;
-  if (!user || !tenant) return <Panel><Loading /></Panel>;
   const locked = user.LockedUntil && new Date(user.LockedUntil) > new Date();
   const held = user.Roles.map((r) => r.Id);
   const rightsOf = (role) => roles.rights.filter((r) => (Number(role.Rights) & r.value) !== 0).map((r) => r.name).join(', ') || '—';
@@ -718,7 +715,7 @@ function UserPage({ tenantId, userId }) {
         title="User"
         actions={
           <>
-            <a className="btn btn-secondary" href={`/settings?applicationId=${tenant.ApplicationId}&tenantId=${tenant.Id}&userId=${user.Id}`}>Settings</a>
+            <a className="btn btn-secondary" href={`${paths.user(application.Id, tenant.Id, user.Id)}/settings`}>Settings</a>
             {user.Status !== 'Disabled' && <button type="button" className="btn btn-secondary" onClick={() => setDialog({ kind: 'invite', invite: user.EmailAddress ? 'Email' : 'Text' })}>Invite</button>}
             {user.Status === 'Disabled'
               ? <button type="button" className="btn btn-secondary" onClick={() => setStatus('Active')}>Enable</button>
@@ -727,7 +724,7 @@ function UserPage({ tenantId, userId }) {
           </>
         }
       >
-        <Crumbs items={[['Tenants', `/tenants?applicationId=${tenant.ApplicationId}`], [tenant.Name, `/tenants/${tenant.Id}`], ['Users', `/tenants/${tenant.Id}/users`], [userName(user)]]} />
+        <Crumbs items={trail(records)} />
         {messages}
         <Details
           items={[
@@ -806,24 +803,33 @@ function UserPage({ tenantId, userId }) {
 // Routing by path
 // ---------------------------------------------------------------------------
 
+// Each record's id comes from its place in the path; the matched ids are passed as props.
+const APP = '/applications/(\\d+)';
+const TENANT = `${APP}/tenants/(\\d+)`;
+const USER = `${TENANT}/users/(\\d+)`;
 const ROUTES = [
-  [/^\/$/, () => <AdminDashboard />],
-  [/^\/settings$/, () => <SettingsPage />],
-  [/^\/root-users$/, () => <RootUsersPage />],
-  [/^\/applications$/, () => <ApplicationsPage />],
-  [/^\/applications\/(\d+)$/, (id) => <ApplicationPage id={id} />],
-  [/^\/applications\/(\d+)\/roles$/, (id) => <RolesPage applicationId={id} />],
-  [/^\/tenants$/, () => <TenantsPage />],
-  [/^\/tenants\/(\d+)$/, (id) => <TenantPage id={id} />],
-  [/^\/tenants\/(\d+)\/users$/, (id) => <TenantUsersPage tenantId={id} />],
-  [/^\/tenants\/(\d+)\/users\/(\d+)$/, (tenantId, userId) => <UserPage tenantId={tenantId} userId={userId} />],
-];
+  ['/', AdminDashboard],
+  ['/settings', SettingsPage],
+  ['/root-users', RootUsersPage],
+  ['/applications', ApplicationsPage],
+  [`${APP}/settings`, SettingsPage],
+  [`${APP}/roles`, RolesPage],
+  [`${APP}/tenants`, TenantsPage],
+  [TENANT, TenantPage],
+  [`${TENANT}/settings`, SettingsPage],
+  [`${TENANT}/users`, TenantUsersPage],
+  [USER, UserPage],
+  [`${USER}/settings`, SettingsPage],
+].map(([path, Page]) => [new RegExp(`^${path}$`), Page]);
 
 export function Admin() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  for (const [pattern, render] of ROUTES) {
+  for (const [pattern, Page] of ROUTES) {
     const match = pattern.exec(path);
-    if (match) return render(...match.slice(1));
+    if (match) {
+      const [applicationId, tenantId, userId] = match.slice(1).map(Number);
+      return <Page applicationId={applicationId || null} tenantId={tenantId || null} userId={userId || null} />;
+    }
   }
   return <Panel><div className="empty-state">This page does not exist.</div></Panel>;
 }
