@@ -7,4 +7,5 @@ platform/static/build/
 apps/*/static/build/
 coverage/
 storage-test/
+imports/
 *.log

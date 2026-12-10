@@ -36,15 +36,25 @@ function createLocalDriver(localDir) {
   };
 }
 
-async function createS3Driver({ bucket, region }) {
-  const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = await import('@aws-sdk/client-s3');
-  const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
-  const client = new S3Client({ region });
+// Objects are written without an ACL, so they keep the bucket's private default. Credentials come from the
+// AWS SDK's default chain: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, a profile, or the server's role.
+function createS3Driver({ bucket, region }) {
+  let ready;
+  const sdk = () => {
+    ready ||= Promise.all([import('@aws-sdk/client-s3'), import('@aws-sdk/s3-request-presigner')]).then(([s3, presigner]) => ({
+      ...s3,
+      getSignedUrl: presigner.getSignedUrl,
+      client: new s3.S3Client({ region }),
+    }));
+    return ready;
+  };
   return {
     async put(key, body, contentType) {
+      const { client, PutObjectCommand } = await sdk();
       await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
     },
     async get(key) {
+      const { client, GetObjectCommand } = await sdk();
       try {
         const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
         return result.Body instanceof Readable ? result.Body : Readable.from(result.Body);
@@ -54,19 +64,31 @@ async function createS3Driver({ bucket, region }) {
       }
     },
     async delete(key) {
+      const { client, DeleteObjectCommand } = await sdk();
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
     async presign(key) {
+      const { client, GetObjectCommand, getSignedUrl } = await sdk();
       return getSignedUrl(client, new GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: PRESIGN_SECONDS });
     },
   };
 }
 
-// S3 when S3_BUCKET is set, otherwise files on local disk (Development and tests).
+// S3 when a bucket is set, otherwise files on local disk (Development and tests).
+// Platform files use S3_BUCKET. Each application may have its own bucket ({SLUG}_S3_BUCKET, see config.js);
+// without one it shares the platform's.
 export async function createStorageService(storageConfig) {
-  const driver = storageConfig.bucket ? await createS3Driver(storageConfig) : createLocalDriver(storageConfig.localDir);
+  const driverFor = ({ bucket, region }) => (bucket ? createS3Driver({ bucket, region }) : createLocalDriver(storageConfig.localDir));
+  const driver = driverFor(storageConfig);
+  const appDrivers = new Map();
+  function appDriver(slug) {
+    const target = storageConfig.forSlug?.(slug);
+    if (!target || target.bucket === storageConfig.bucket) return driver;
+    if (!appDrivers.has(slug)) appDrivers.set(slug, driverFor(target));
+    return appDrivers.get(slug);
+  }
 
-  function scoped(prefix) {
+  function scoped(prefix, driver) {
     return {
       prefix,
       async put(key, body, contentType) {
@@ -90,8 +112,8 @@ export async function createStorageService(storageConfig) {
 
   return {
     isLocal: !storageConfig.bucket,
-    platform: scoped('platform/'),
-    forApplication: (slug) => scoped(`apps/${slug}/`),
+    platform: scoped('platform/', driver),
+    forApplication: (slug) => scoped(`apps/${slug}/`, appDriver(slug)),
     readAny: (key) => driver.get(key),
   };
 }

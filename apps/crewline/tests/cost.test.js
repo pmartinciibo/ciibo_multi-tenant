@@ -83,6 +83,12 @@ describe('computeLaborCost', () => {
     expect(total).toBe(160 - 25.5);
   });
 
+  it('totals cost per group, overtime included', () => {
+    const shifts = week.slice(0, 5).map((d, i) => shift(d, 10, { group: `a${i}` })); // Friday is all overtime
+    const { groups } = computeLaborCost({ shifts, weeklyPay: [{ memberId: 7, weekStart: week[0], rate: 1500, group: 'w' }], rule: TX });
+    expect(groups).toEqual({ a0: 200, a1: 200, a2: 200, a3: 200, a4: 300, w: 1500 });
+  });
+
   it('ignores open shifts and totals cost per project', () => {
     const { projects } = computeLaborCost({
       shifts: [shift('2026-03-02', 8, { projectId: 3 }), shift('2026-03-03', 8, { projectId: 4 }), { ...shift('2026-03-04', 8), timeOut: null }],

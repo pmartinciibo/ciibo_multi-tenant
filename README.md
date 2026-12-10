@@ -12,7 +12,7 @@ The design is in the Ciibo Platform Technical Design Document.
 | `platform/templates` | The platform HTML template |
 | `apps/crewline` | Crewline: `manifest.json`, `app.js`, `api/`, `lib/` (rules, cost, time), `pages/` (React), `static/` |
 | `db/setup.sql` | One-time creation of every table and the seed data |
-| `scripts` | `setup-db.js`, `backup-db.js` |
+| `scripts` | `setup-db.js`, `backup-db.js`, `copy-legacy-crew-photos.js` |
 
 ## First run (Development)
 
@@ -53,4 +53,11 @@ The login, lockout and invitation API tests run against MySQL only when `TEST_DB
 - IIS forwards to Node on the same machine with `preserveHostHeader`. Node trusts `X-Forwarded-*` from loopback only.
 - `ENVIRONMENT=Production` needs `SESSION_SECRET`, and sends login codes through Outlook (OAuth2) and Twilio when
   `MESSAGE_DELIVERY=Send`.
-- Files go to S3 when `S3_BUCKET` is set, otherwise to `STORAGE_LOCAL_DIR`.
+- Files go to S3 when a bucket is set, otherwise to `STORAGE_LOCAL_DIR`. Platform files (tenant logos, under
+  `platform/`) use `S3_BUCKET` / `S3_REGION`. Each application can have its own bucket, `{SLUG}_S3_BUCKET` /
+  `{SLUG}_S3_REGION` (for example `CREWLINE_S3_BUCKET`), and otherwise shares the platform's. Buckets stay private:
+  objects are written without an ACL, Crewline photos stream through `GET /api/v1/crewline/activities/:id/photo`,
+  and logos use 15-minute pre-signed URLs. AWS credentials come from the SDK's default chain
+  (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in `.env`, an AWS profile, or the server's role).
+- `node scripts/copy-legacy-crew-photos.js <export.sql> --source-bucket <bucket> --source-profile <profile>` copies the
+  photos of entries imported from the old Ciibo Contracting app into Crewline's storage. `--dry-run` only lists them.

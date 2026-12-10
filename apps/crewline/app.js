@@ -20,6 +20,7 @@ export default class App {
       '/': this.dashboard,
       '/entry': simplePage('entry', 'Clock in or out', [R.Foreman]),
       '/activities': simplePage('activities', 'Entries', [R.ManageUsers]),
+      '/entries': simplePage('allEntries', 'All entries', [R.ManageUsers]),
       '/crew': simplePage('crew', 'Crew', [R.ManageUsers]),
       '/projects': simplePage('projects', 'Projects', [R.ManageProjects]),
       '/pay-periods': simplePage('payPeriods', 'Pay periods', [R.ManageProjects]),

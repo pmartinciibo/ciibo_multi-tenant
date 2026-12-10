@@ -70,6 +70,14 @@ export function loadConfig(env = process.env) {
       bucket: env.S3_BUCKET || '',
       region: env.S3_REGION || 'us-east-1',
       localDir: resolvePath(env.STORAGE_LOCAL_DIR, 'storage'),
+      // An application's own bucket ({SLUG}_S3_BUCKET, {SLUG}_S3_REGION), falling back to the platform's.
+      forSlug: (slug) => {
+        const prefix = `${slug.toUpperCase().replace(/-/g, '_')}_`;
+        return {
+          bucket: env[`${prefix}S3_BUCKET`] || env.S3_BUCKET || '',
+          region: env[`${prefix}S3_REGION`] || env.S3_REGION || 'us-east-1',
+        };
+      },
     },
     limits: {
       maxRequestBytes: 15 * 1024 * 1024,

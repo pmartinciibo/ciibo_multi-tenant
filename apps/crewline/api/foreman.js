@@ -115,7 +115,7 @@ export function registerForemanRoutes(router, { services, upload }) {
     const settings = await tenantSettings(services, tenant);
     const photo = await processPhoto(req.file.buffer);
     const when = clock.now();
-    const photoKeys = await storePhoto(services.storage, tenant.Id, when, photo);
+    const photoKeys = await storePhoto(services.storage, tenant.Id, when, photo, settings.timeZone);
     try {
       const result = await withTransaction(db, (conn) =>
         recordEntry(conn, { services, tenant, settings, foreman, input, when, manual: false, createdByUserId: req.user.id, photoKeys }),

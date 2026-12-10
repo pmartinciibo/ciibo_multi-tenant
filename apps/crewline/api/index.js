@@ -9,7 +9,7 @@ import { registerReportRoutes } from './reports.js';
 // Success returns the object directly; errors use the platform error body.
 export function createApiRouter(services) {
   const router = express.Router();
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   registerForemanRoutes(router, { services, upload });
   registerAdminRoutes(router, { services });
   registerManageRoutes(router, { services });

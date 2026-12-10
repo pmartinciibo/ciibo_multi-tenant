@@ -16,8 +16,10 @@ export async function processPhoto(buffer) {
   }
 }
 
-export async function storePhoto(storage, tenantId, when, photo) {
-  const base = `apps/crewline/${tenantId}/${when.getUTCFullYear()}/${String(when.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomUUID()}`;
+// Keys: apps/crewline/{tenantId}/{YYYY}/{MM}/{uuid}.jpg and {uuid}-thumb.jpg, by the tenant's local date of the upload.
+export async function storePhoto(storage, tenantId, when, photo, timeZone) {
+  const [year, month] = localDateOf(when, timeZone).split('-');
+  const base = `apps/crewline/${tenantId}/${year}/${month}/${crypto.randomUUID()}`;
   const photoKey = `${base}.jpg`;
   const thumbnailKey = `${base}-thumb.jpg`;
   await storage.put(photoKey, photo.full, 'image/jpeg');

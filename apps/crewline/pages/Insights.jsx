@@ -16,13 +16,17 @@ const siteBadge = (a) => <StatusBadge value={a.OutsideSite ? 'Outside' : 'OK'} /
 // Entries: add a missed entry, move an entry's time inside its bounds, or delete it
 // ---------------------------------------------------------------------------
 
-function AddEntryDialog({ onSaved, onClose }) {
+// initialForemanId preselects a foreman, for example from a day that was not ended.
+export function AddEntryDialog({ onSaved, onClose, initialForemanId = null }) {
   const [foremen, setForemen] = useState([]);
   const [context, setContext] = useState(null);
   const [form, setForm] = useState({ foremanMemberId: '', type: 'EndOfDay', when: '', projectId: '', memberIds: [], notes: '' });
   useEffect(() => {
     api('/admin/foremen').then((d) => setForemen(d.items), () => setForemen([]));
   }, []);
+  useEffect(() => {
+    if (initialForemanId && foremen.length) chooseForeman(String(initialForemanId));
+  }, [foremen]);
 
   async function chooseForeman(foremanMemberId) {
     setForm((f) => ({ ...f, foremanMemberId }));
@@ -91,7 +95,7 @@ function AddEntryDialog({ onSaved, onClose }) {
   );
 }
 
-function EditEntryDialog({ context, onSaved, onClose }) {
+export function EditEntryDialog({ context, onSaved, onClose }) {
   const [form, setForm] = useState({ when: localInput(context.activity.ActivityWhen), notes: context.activity.Notes || '' });
   const { activity, bounds, locked } = context;
 
@@ -113,38 +117,46 @@ function EditEntryDialog({ context, onSaved, onClose }) {
   );
 }
 
+// Asks, then deletes an entry (a start takes its paired end with it). True when it was deleted.
+export async function deleteEntry(a, notify) {
+  const start = a.ActivityType === 'StartOfDay';
+  const ok = await confirmDialog({
+    title: start ? 'Delete start of day' : 'Delete end of day',
+    message: start
+      ? `Delete ${a.ForemanName}'s start of day on ${dateTime(a.ActivityWhen)} and its paired end? This cannot be undone.`
+      : `Delete ${a.ForemanName}'s end of day on ${dateTime(a.ActivityWhen)}? The start becomes open again.`,
+    confirmLabel: 'Delete',
+    danger: true,
+  });
+  if (!ok) return false;
+  try {
+    await api(`/admin/activities/${a.Id}`, { method: 'DELETE' });
+    notify.success('Entry deleted.');
+    return true;
+  } catch (e) {
+    notify.error(e);
+    return false;
+  }
+}
+
+// Loads the edit context and opens the edit dialog through setDialog({ kind: 'edit', context }).
+export async function openEditEntry(a, setDialog, notify) {
+  try {
+    setDialog({ kind: 'edit', context: await api(`/admin/activities/${a.Id}/edit-context`) });
+  } catch (e) {
+    notify.error(e);
+  }
+}
+
 export function Activities() {
   const [dialog, setDialog] = useState(null); // { kind: 'add' } | { kind: 'edit', context }
   const [reloadKey, setReloadKey] = useState(0);
   const [messages, notify] = useMessages();
   const reload = () => setReloadKey((k) => k + 1);
 
-  async function openEdit(activity) {
-    try {
-      setDialog({ kind: 'edit', context: await api(`/admin/activities/${activity.Id}/edit-context`) });
-    } catch (e) {
-      notify.error(e);
-    }
-  }
-
+  const openEdit = (a) => openEditEntry(a, setDialog, notify);
   async function remove(a) {
-    const start = a.ActivityType === 'StartOfDay';
-    const ok = await confirmDialog({
-      title: start ? 'Delete start of day' : 'Delete end of day',
-      message: start
-        ? `Delete ${a.ForemanName}'s start of day on ${dateTime(a.ActivityWhen)} and its paired end? This cannot be undone.`
-        : `Delete ${a.ForemanName}'s end of day on ${dateTime(a.ActivityWhen)}? The start becomes open again.`,
-      confirmLabel: 'Delete',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api(`/admin/activities/${a.Id}`, { method: 'DELETE' });
-      notify.success('Entry deleted.');
-      reload();
-    } catch (e) {
-      notify.error(e);
-    }
+    if (await deleteEntry(a, notify)) reload();
   }
 
   return (

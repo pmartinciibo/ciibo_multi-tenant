@@ -32,11 +32,16 @@ function emptyTotals(memberId) {
 // adjustments:   [{ memberId, amount, hours }]
 // rule:          the tenant state's crewline_OvertimeRules row
 // countFrom:     shifts dated before this still count toward the week's overtime, but are not reported
+// A shift or weekly pay row may carry a `group` key (for example its activity); `groups` then totals cost per key.
 export function computeLaborCost({ shifts, weeklyPay = [], adjustments = [], rule, countFrom = null }) {
   const members = new Map();
   const totalsFor = (id) => {
     if (!members.has(id)) members.set(id, emptyTotals(id));
     return members.get(id);
+  };
+  const groups = {};
+  const addToGroup = (key, cost) => {
+    if (key != null) groups[key] = (groups[key] || 0) + cost;
   };
   const projects = new Map();
   const crewWithoutRate = new Set();
@@ -70,6 +75,7 @@ export function computeLaborCost({ shifts, weeklyPay = [], adjustments = [], rul
     totals.overtimeHours += split.overtime;
     totals.doubleTimeHours += split.doubleTime;
     totals.hourlyCost += cost;
+    addToGroup(shift.group, cost);
 
     const project = projects.get(shift.projectId) || { projectId: shift.projectId, hours: 0, hourlyCost: 0 };
     project.hours += hours;
@@ -87,6 +93,7 @@ export function computeLaborCost({ shifts, weeklyPay = [], adjustments = [], rul
     const totals = totalsFor(shift.memberId);
     totals.dailyCost += Number(shift.rate || 0);
     totals.days += 1;
+    addToGroup(shift.group, Number(shift.rate || 0));
   }
 
   // Weekly pay: every week the foreman is enabled, however many days are worked.
@@ -95,6 +102,7 @@ export function computeLaborCost({ shifts, weeklyPay = [], adjustments = [], rul
     const totals = totalsFor(week.memberId);
     totals.weeklyCost += Number(week.rate || 0);
     totals.weeks += 1;
+    addToGroup(week.group, Number(week.rate || 0));
   }
 
   for (const adjustment of adjustments) totalsFor(adjustment.memberId).adjustments += Number(adjustment.amount);
@@ -120,6 +128,7 @@ export function computeLaborCost({ shifts, weeklyPay = [], adjustments = [], rul
     members: memberList,
     projects: [...projects.values()].map((p) => ({ ...p, hours: round2(p.hours), hourlyCost: round2(p.hourlyCost) })),
     total: round2(total),
+    groups: Object.fromEntries(Object.entries(groups).map(([key, cost]) => [key, round2(cost)])),
     crewWithoutRate: [...crewWithoutRate],
   };
 }

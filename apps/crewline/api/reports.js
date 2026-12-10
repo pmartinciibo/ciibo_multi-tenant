@@ -4,14 +4,14 @@ import { computeLaborCost } from '../lib/cost.js';
 import { addDays, isDateString, weekStart, weekStartsBetween } from '../lib/time.js';
 import { fail, parse, requireAny, tenantSettings } from './common.js';
 
-const rangeSchema = z
+export const rangeSchema = z
   .object({ from: z.string().refine(isDateString, 'Use YYYY-MM-DD.'), to: z.string().refine(isDateString, 'Use YYYY-MM-DD.') })
   .refine((range) => range.from <= range.to, 'from must not be after to.');
 
 // Closed shifts come from the StartOfDay crew rows, which hold each member's TimeIn and TimeOut.
 async function shiftsBetween(db, tenantId, from, to) {
   const [rows] = await db.query(
-    `SELECT am.MemberId, am.TimeIn, am.TimeOut, am.PayTypeSnapshot, am.RateSnapshot, a.LocalDate, a.ProjectId,
+    `SELECT am.ActivityId, am.MemberId, am.TimeIn, am.TimeOut, am.PayTypeSnapshot, am.RateSnapshot, a.LocalDate, a.ProjectId,
        m.FirstName, m.LastName, m.Classification, p.Name AS ProjectName
      FROM crewline_ActivityMembers am
      JOIN crewline_Activities a ON a.Id = am.ActivityId AND a.ActivityType = 'StartOfDay'
@@ -33,7 +33,7 @@ async function weeklyPayBetween(db, tenantId, from, to, shifts) {
   for (const member of members) {
     for (const monday of weeks) {
       const first = shifts.find((s) => s.MemberId === member.Id && s.PayTypeSnapshot === 'Weekly' && weekStart(s.LocalDate) === monday);
-      pay.push({ memberId: member.Id, weekStart: monday, rate: first ? first.RateSnapshot : member.Rate });
+      pay.push({ memberId: member.Id, weekStart: monday, rate: first ? first.RateSnapshot : member.Rate, group: `week:${member.Id}:${monday}` });
     }
   }
   return pay;
@@ -50,7 +50,10 @@ export async function laborCostBetween(services, tenant, settings, from, to) {
   );
   // Days before `from` in the same week count toward weekly overtime but are not reported.
   const inRange = computeLaborCost({
-    shifts: shifts.map((s) => ({ memberId: s.MemberId, projectId: s.ProjectId, payType: s.PayTypeSnapshot, rate: s.RateSnapshot, localDate: s.LocalDate, timeIn: s.TimeIn, timeOut: s.TimeOut })),
+    shifts: shifts.map((s) => ({
+      memberId: s.MemberId, projectId: s.ProjectId, payType: s.PayTypeSnapshot, rate: s.RateSnapshot, localDate: s.LocalDate, timeIn: s.TimeIn, timeOut: s.TimeOut,
+      group: `activity:${s.ActivityId}`,
+    })),
     weeklyPay: await weeklyPayBetween(db, tenant.Id, from, to, shifts),
     adjustments: adjustments.map((a) => ({ memberId: a.MemberId, amount: a.Amount, hours: a.Hours })),
     rule: settings.overtimeRule,

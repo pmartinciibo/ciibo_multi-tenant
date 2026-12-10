@@ -6,6 +6,7 @@ import {
 import { Entry } from './Entry.jsx';
 import { Crew, PayPeriods, Projects } from './Manage.jsx';
 import { Activities, LaborCost, Locations } from './Insights.jsx';
+import { AllEntries } from './AllEntries.jsx';
 
 // The dashboard hub: grouped buttons to each page the user's rights allow (others are hidden),
 // then the foreman's next step and recent activity.
@@ -48,7 +49,10 @@ function Dashboard() {
       </SectionRow>
 
       {data.recent && (
-        <Panel title="Recent entries (last 7 days)">
+        <Panel
+          title="Recent entries (last 7 days)"
+          actions={can(Rights.ManageUsers) && <a className="btn btn-primary btn-sm" href={url('/entries')}>View All</a>}
+        >
           <DataList
             rows={data.recent}
             urlState={false}
@@ -86,7 +90,7 @@ function Dashboard() {
   );
 }
 
-const screens = { dashboard: Dashboard, entry: Entry, activities: Activities, crew: Crew, projects: Projects, payPeriods: PayPeriods, reports: LaborCost, map: Locations };
+const screens = { dashboard: Dashboard, entry: Entry, activities: Activities, allEntries: AllEntries, crew: Crew, projects: Projects, payPeriods: PayPeriods, reports: LaborCost, map: Locations };
 const element = document.getElementById('app');
 const Screen = screens[element?.dataset.page || boot()];
 function boot() {

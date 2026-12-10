@@ -6,3 +6,48 @@
 .crew-pick label span { flex: 1; }
 .crew-pick input[type=checkbox] { width: 22px; height: 22px; }
 .crew-pick input[type=time] { width: auto; }
+
+/* All entries: weeks, then days, then one card per start or end of day. Start is green, end is blue. */
+.crewline { --entry-start: #3fb950; --entry-end: var(--accent); }
+.entries-range { margin: 18px 0 12px; font-size: 15px; font-weight: normal; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+.entries-range-dates { text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--text-faint); }
+.entries-week { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 0 14px 14px; margin-bottom: 22px; background: var(--bg-inset); }
+.entries-week-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 14px 0 10px; border-bottom: 2px solid var(--accent); }
+.entries-week-head h3 { font-size: 16px; color: var(--text-strong); }
+.entries-week-total { font-size: 13px; color: var(--accent-link); }
+.entries-week-total strong { font-size: 14px; }
+.money-total { color: var(--success-fg); font-weight: bold; }
+.not-counted { color: var(--negative-fg); font-size: 12px; }
+.entries-day { margin-top: 14px; }
+.entries-day-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border-subtle); }
+.entries-day-head h4 { font-size: 14px; color: var(--accent-link); }
+.entries-day-total { font-weight: normal; color: var(--text-label); }
+.entry-card { display: grid; grid-template-columns: 110px 1fr auto; gap: 14px; padding: 10px 10px 10px 12px; margin-bottom: 8px; background: var(--bg-panel); border-radius: var(--radius-md); border-left: 3px solid var(--entry-start); }
+.entry-card.end { border-left-color: var(--entry-end); }
+.entry-thumb { width: 110px; height: 110px; border-radius: var(--radius-md); overflow: hidden; display: block; background: var(--bg-raised); }
+.entry-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.entry-thumb.empty { display: flex; align-items: center; justify-content: center; color: var(--text-faint); font-size: 12px; }
+.entry-body { min-width: 0; }
+.entry-title { display: flex; align-items: center; gap: 8px; font-weight: bold; color: var(--text-strong); margin-bottom: 10px; }
+.entry-facts { margin: 0; font-size: 14px; line-height: 1.45; }
+.entry-facts > div { display: block; }
+.entry-facts dt { display: inline; color: var(--text-muted); }
+.entry-facts dd { display: inline; margin: 0; color: var(--text); }
+.entry-notes { margin: 6px 0 0; font-size: 12px; font-style: italic; color: var(--text-label); white-space: pre-wrap; }
+.entry-open { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.entry-open > span { color: var(--negative-fg); font-size: 13px; font-weight: 600; }
+.entry-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.entry-time { font-size: 14px; color: var(--text); white-space: nowrap; }
+.entry-actions { display: flex; gap: 8px; }
+.icon-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-raised); color: var(--text-label); cursor: pointer; text-decoration: none; }
+.icon-btn:hover { background: var(--bg-raised-hover); color: var(--text-strong); }
+.icon-btn.danger { color: var(--negative-fg); border-color: #663333; background: #3a2424; }
+.icon-btn.danger:hover { background: #4a2a2a; }
+.icon-btn.disabled { opacity: 0.35; cursor: default; }
+.pin-number { position: absolute; top: -7px; right: -7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: bold; line-height: 16px; text-align: center; color: #fff; background: var(--entry-start); border: 1px solid var(--bg-panel); }
+.pin-number.end { background: var(--entry-end); }
+@media (max-width: 600px) {
+  .entry-card { grid-template-columns: 72px 1fr; }
+  .entry-thumb { width: 72px; height: 72px; }
+  .entry-side { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
+}
